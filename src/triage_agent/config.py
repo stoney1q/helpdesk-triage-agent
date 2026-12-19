@@ -22,7 +22,7 @@ _STRING_FIELDS: tuple[str, ...] = (
     "database_path",
     "outbox_dir",
 )
-_REQUIRED_FIELDS: tuple[str, ...] = _STRING_FIELDS + ("max_kb_matches",)
+_REQUIRED_FIELDS: tuple[str, ...] = _STRING_FIELDS + ("fallback_models", "max_kb_matches")
 
 
 class ConfigError(ValueError):
@@ -37,6 +37,7 @@ class OrgConfig:
     display_name: str
     knowledge_base_dir: Path
     model_name: str
+    fallback_models: tuple[str, ...]
     it_contact_name: str
     it_contact_email: str
     database_path: Path
@@ -86,6 +87,24 @@ def _require_positive_int(data: dict[str, Any], field: str, config_path: Path) -
     return value
 
 
+def _require_string_list(data: dict[str, Any], field: str, config_path: Path) -> tuple[str, ...]:
+    """Return a validated tuple of non-empty strings from a YAML list field."""
+    value = data[field]
+    if not isinstance(value, list):
+        raise ConfigError(
+            f"Field '{field}' in '{config_path}' must be a list of strings, "
+            f"got {type(value).__name__}."
+        )
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(
+                f"Every entry in '{field}' in '{config_path}' must be a non-empty string."
+            )
+        cleaned.append(item.strip())
+    return tuple(cleaned)
+
+
 def _validate_org_data(data: dict[str, Any], org_name: str, config_path: Path) -> OrgConfig:
     """Validate raw YAML settings and build an OrgConfig."""
     missing = [field for field in _REQUIRED_FIELDS if field not in data]
@@ -100,6 +119,7 @@ def _validate_org_data(data: dict[str, Any], org_name: str, config_path: Path) -
             f"does not match requested organisation '{org_name}'."
         )
 
+    fallback_models = _require_string_list(data, "fallback_models", config_path)
     max_kb_matches = _require_positive_int(data, "max_kb_matches", config_path)
 
     return OrgConfig(
@@ -107,6 +127,7 @@ def _validate_org_data(data: dict[str, Any], org_name: str, config_path: Path) -
         display_name=strings["display_name"],
         knowledge_base_dir=Path(strings["knowledge_base_dir"]),
         model_name=strings["model_name"],
+        fallback_models=fallback_models,
         it_contact_name=strings["it_contact_name"],
         it_contact_email=strings["it_contact_email"],
         database_path=Path(strings["database_path"]),
@@ -134,16 +155,31 @@ def load_org_config(org_name: str, orgs_dir: Path | None = None) -> OrgConfig:
     return _validate_org_data(data, org_name, config_path)
 
 
+def _is_placeholder_model(name: str) -> bool:
+    """Return True if a model name is blank or still a placeholder."""
+    stripped = name.strip()
+    return (
+        not stripped
+        or stripped == MODEL_NAME_PLACEHOLDER
+        or stripped.startswith("REPLACE_WITH_")
+    )
+
+
 def validate_model_name(config: OrgConfig) -> None:
-    """Ensure the configured model name is not empty or still the placeholder.
+    """Ensure the configured model names are not empty or still placeholders.
 
     Call this only when invoking the real Gemini API so offline tests and
-    fake-model evaluation continue to work with the placeholder value.
+    fake-model evaluation continue to work with placeholder values.
     """
-    model = config.model_name.strip()
-    if not model or model == MODEL_NAME_PLACEHOLDER or model.startswith("REPLACE_WITH_"):
+    if _is_placeholder_model(config.model_name):
         raise ConfigError(
             f"Model name for '{config.org_id}' is still a placeholder ('{config.model_name}'). "
             f"Set 'model_name' in orgs/{config.org_id}.yaml using the current model name "
             "from Google AI Studio."
         )
+    for fallback in config.fallback_models:
+        if _is_placeholder_model(fallback):
+            raise ConfigError(
+                f"Fallback model for '{config.org_id}' is still a placeholder ('{fallback}'). "
+                f"Update 'fallback_models' in orgs/{config.org_id}.yaml."
+            )

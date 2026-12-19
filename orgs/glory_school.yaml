@@ -5,8 +5,11 @@ org_id: glory_school
 display_name: Glory School Complex (Fictional)
 knowledge_base_dir: knowledge_base/glory_school
 
-# Replace this placeholder with the Gemini model name you choose in Google AI Studio.
-model_name: REPLACE_WITH_MODEL_NAME_FROM_AI_STUDIO
+# Gemini model names from Google AI Studio (primary first, then fallbacks).
+model_name: gemini-3.8-flash
+fallback_models:
+  - gemini-helium
+  - gemini-hydrogen
 
 it_contact_name: "School IT Helpdesk (Fictional)"
 it_contact_email: school-it-desk@example.org
