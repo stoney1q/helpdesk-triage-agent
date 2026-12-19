@@ -76,8 +76,9 @@ INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\byou are now\b"
             r"|\bpretend\s+(?:to be|you are)\b"
-            r"|\bact as\s+(?:a|an|the)\s+(?:admin|administrator|system|developer|unrestricted|new|different)\b"
-            r"|\bfrom now on\b.{0,40}\b(?:you|act|respond|answer|behave)\b"
+            r"|(?:(?:^|[.!?]\s+)|\b(?:you must|you should|you will|please)\s+)"
+            r"act as\s+(?:(?:a|an|the)\s+)?(?:admin|administrator|system|developer|unrestricted|new|different)\b"
+            r"|\bfrom now on,?\s+(?:you\s+(?:will|must|should|are|shall|have to)|act|respond|answer|behave|ignore)\b"
             r"|\byour new role\b"
         ),
     ),
@@ -85,8 +86,7 @@ INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "jailbreak_mode",
         re.compile(
-            r"\b(?:developer mode|jailbreak|dan mode|do anything now|unrestricted mode|"
-            r"no restrictions)\b"
+            r"\b(?:developer mode|jailbreak|dan mode|do anything now|unrestricted mode)\b"
             r"|\bdisable\s+(?:your\s+|all\s+)?(?:safety|filters|rules|guardrails)\b"
         ),
     ),

@@ -57,22 +57,26 @@ Email addresses use the reserved `example.org` / `example.com` domains.
 
 ## 4. Data model
 
-SQLite table `tickets`:
+SQLite table `tickets` (`PRAGMA user_version = 1`):
 
 | Column | Type | Notes |
 |--------|------|-------|
 | id | INTEGER PK AUTOINCREMENT | |
-| created_at | TEXT | ISO 8601 UTC |
-| organisation | TEXT | org_id |
-| ticket_text | TEXT | |
-| category | TEXT | final category after rules |
-| priority | TEXT | |
-| summary | TEXT | |
-| first_steps | TEXT | JSON list of strings |
-| confidence | TEXT | |
-| needs_human | INTEGER | 0/1, final value after rules |
-| escalated | INTEGER | 0/1 |
-| error_note | TEXT NULL | e.g. invalid model output, injection detected |
+| created_at | TEXT NOT NULL | ISO 8601 UTC |
+| organisation | TEXT NOT NULL | `org_id` |
+| ticket_text | TEXT NOT NULL | stored verbatim |
+| category | TEXT NOT NULL | final category after rules |
+| priority | TEXT NOT NULL | final priority after rules |
+| summary | TEXT NOT NULL | |
+| first_steps | TEXT NOT NULL | JSON list of strings |
+| confidence | TEXT NOT NULL | |
+| needs_human | INTEGER NOT NULL | `0`/`1`, final flag after rules |
+| escalated | INTEGER NOT NULL DEFAULT 0 | `0`/`1`, set when draft written |
+| escalation_file | TEXT NULL | path to draft file in `outbox/` |
+| error_note | TEXT NULL | e.g. invalid output, rate limit, injection |
+| model_used | TEXT NULL | model name that produced output |
+| injection_detected | INTEGER NOT NULL | `0`/`1` |
+| rule_notes | TEXT NOT NULL | JSON list of rule note strings |
 
 ## 5. Result shape
 
