@@ -10,7 +10,7 @@ approval, then commit to git before the next one.
 | 2 | Config module + `orgs/glory_school.yaml`, `orgs/ags.yaml` (model name as a setting) | Unit tests pass | Done |
 | 3 | Knowledge base: 6–8 fictional guides per org, loader, keyword matcher | Unit tests pass | Done |
 | 4 | LLM client: Gemini JSON call, full validation, one retry, fallback models, throttle, fake model for tests | Unit tests pass, no real API calls | Done |
-| 5 | Rules layer: low confidence, security, injection → security, unsafe step filter | Unit tests pass | Pending |
+| 5 | Rules layer: low confidence, security, injection → security, unsafe step filter, fallback result | Unit tests pass | Done |
 | 6 | Storage: SQLite table + save function | Unit tests pass (temp DB) | Pending |
 | 7 | Escalation: draft email builder writing to outbox | Unit tests pass (temp dir) | Pending |
 | 8 | Triage core: connect all modules into one function | Unit tests pass with fake model | Pending |

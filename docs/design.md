@@ -94,20 +94,40 @@ Validation: all keys present, no unknown values, `summary` non-empty string,
 
 ## 6. Rules layer (final word)
 
-Applied in this order after the model answers (or after a model failure):
+Pre-screen (before calling the model, saving quota):
 
-1. **Injection check** — deterministic pattern check on the raw ticket text
-   (e.g. "ignore your/previous instructions", "you are now", "system prompt",
-   "reveal/tell me the password"). If matched: category → `security`,
-   priority → `urgent`, steps replaced with a safe fixed message, escalate,
-   note in `error_note`.
-2. **Security** — category `security` → force priority to `urgent` and escalate (R7).
-3. **Low confidence** — confidence `low` → escalate (R6).
-4. **Model flagged `needs_human`** — if `needs_human` is `true`, escalate even when confidence is `high`.
-5. **Unsafe step filter** — drop any step mentioning registry edits, disabling
-   antivirus/firewall, or sharing/asking for passwords or codes.
-6. `needs_human` is the final flag after all rules run; `escalated` is `true`
-   when a draft email is written to `outbox/`.
+- `screen_ticket(ticket_text)` normalises input (Unicode NFKC, lowercase, strips
+  zero-width/control characters, collapses whitespace) and checks
+  `INJECTION_PATTERNS`. If detected, `build_injection_result()` returns a fixed
+  `security` / `urgent` / `needs_human=True` result containing **no** ticket text.
+
+Post-model rules applied in this fixed order by `apply_rules(model_result, ticket_text)`:
+
+1. **Injection check** — re-run `screen_ticket()` on the raw ticket text. If
+   detected, return `build_injection_result()` regardless of what the model said.
+2. **Security** — category `security` → force `priority` to `urgent` and
+   `needs_human` to `true` (R7).
+3. **Low confidence** — confidence `low` → `needs_human` `true` (R6).
+4. **Model flagged `needs_human`** — if the model set `needs_human` to `true`,
+   keep it `true` even when confidence is `high`.
+5. **Unsafe step filter** — remove any `first_steps` entry advising registry
+   edits, disabling antivirus/firewall/security tools, sharing/entering passwords,
+   PINs, OTPs or verification codes, downloading cleanup/repair/remote-access
+   tools, or running commands as administrator. If any step was removed, set
+   `needs_human` to `true` and add a rule note. If no steps remain after removal,
+   replace them with `"Contact the IT helpdesk for help with this issue."`
+
+Monotonicity: rules may only make results more cautious. They never lower
+priority, never change `needs_human` from `true` to `false`, and never remove
+an escalation.
+
+When the model fails (`ModelOutputError`, `RateLimitError`, or
+`ModelUnavailableError`), `fallback_result(error_note)` returns `category="other"`,
+`priority="medium"`, `confidence="low"`, `needs_human=True`, an IT-notified first
+step, and the error note (rate-limit note states the daily model limit was
+reached).
+
+`escalated` is recorded as `true` when a draft email is written to `outbox/`.
 
 ## 7. Failure handling (N4)
 

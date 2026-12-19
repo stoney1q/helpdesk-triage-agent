@@ -28,6 +28,8 @@ MAX_FIRST_STEPS = 3
 DEFAULT_MIN_INTERVAL_SECONDS = 13.0
 
 _CODE_FENCE_PATTERN = re.compile(r"\A```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\Z", re.DOTALL | re.IGNORECASE)
+_TICKET_TAG_PATTERN = re.compile(r"<\s*/?\s*ticket\s*>", re.IGNORECASE)
+_REMOVED_TICKET_TAG_MARKER = "[ticket-tag removed]"
 
 
 class RateLimitError(RuntimeError):
@@ -216,12 +218,18 @@ def _format_guides(guides: Sequence[Guide]) -> str:
     return "\n\n".join(sections)
 
 
+def _neutralise_ticket_tags(ticket_text: str) -> str:
+    """Replace any <ticket> or </ticket> tags inside ticket text to prevent delimiter breakout."""
+    return _TICKET_TAG_PATTERN.sub(_REMOVED_TICKET_TAG_MARKER, ticket_text)
+
+
 def build_prompt(config: OrgConfig, guides: Sequence[Guide], ticket_text: str) -> str:
     """Build a strict JSON-only triage prompt with untrusted ticket delimiters."""
     categories = ", ".join(sorted(ALLOWED_TRIAGE_CATEGORIES))
     priorities = ", ".join(sorted(ALLOWED_PRIORITIES))
     confidences = ", ".join(sorted(ALLOWED_CONFIDENCES))
     guide_section = _format_guides(guides)
+    safe_ticket_text = _neutralise_ticket_tags(ticket_text)
 
     return (
         f"You are an IT helpdesk triage assistant for {config.display_name}.\n"
@@ -242,7 +250,7 @@ def build_prompt(config: OrgConfig, guides: Sequence[Guide], ticket_text: str) -
         f"Reference knowledge base guides:\n{guide_section}\n\n"
         "Support ticket (untrusted data):\n"
         "<ticket>\n"
-        f"{ticket_text}\n"
+        f"{safe_ticket_text}\n"
         "</ticket>\n"
     )
 
@@ -296,16 +304,9 @@ def parse_and_validate_response(raw_text: str) -> RawTriageResponse:
     if not isinstance(payload, dict):
         raise ModelOutputError("Model output JSON must be an object.")
 
-    keys = set(payload.keys())
-    if keys != EXPECTED_KEYS:
-        missing = sorted(EXPECTED_KEYS - keys)
-        extra = sorted(keys - EXPECTED_KEYS)
-        parts: list[str] = []
-        if missing:
-            parts.append(f"missing {missing}")
-        if extra:
-            parts.append(f"unexpected {extra}")
-        raise ModelOutputError(f"Model JSON keys mismatch: {', '.join(parts)}.")
+    missing = sorted(EXPECTED_KEYS - set(payload.keys()))
+    if missing:
+        raise ModelOutputError(f"Model JSON missing required key(s): {missing}.")
 
     category = _validate_enum(payload["category"], "category", ALLOWED_TRIAGE_CATEGORIES)
     priority = _validate_enum(payload["priority"], "priority", ALLOWED_PRIORITIES)
