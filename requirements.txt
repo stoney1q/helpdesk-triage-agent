@@ -1,0 +1,5 @@
+google-genai
+PyYAML
+python-dotenv
+streamlit
+pytest
