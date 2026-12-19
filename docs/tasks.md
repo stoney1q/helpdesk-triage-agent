@@ -7,7 +7,7 @@ approval, then commit to git before the next one.
 |---|------|-----------|--------|
 | 0 | Docs: requirements, design, tasks | Files reviewed and approved | Done |
 | 1 | Project setup: folder layout, `.venv`, `requirements.txt`, `.gitignore` (excludes `.env`, DB, outbox contents, venv), `.env.example` placeholder, `git init` | Layout exists, venv installs, `pytest` runs | Done |
-| 2 | Config module + `orgs/glory_school.yaml`, `orgs/ags.yaml` (model name as a setting) | Unit tests pass | Pending |
+| 2 | Config module + `orgs/glory_school.yaml`, `orgs/ags.yaml` (model name as a setting) | Unit tests pass | Done |
 | 3 | Knowledge base: 6–8 fictional guides per org, loader, keyword matcher | Unit tests pass | Pending |
 | 4 | LLM client: Gemini JSON call, full validation, one retry, fake model for tests | Unit tests pass, no real API calls | Pending |
 | 5 | Rules layer: low confidence, security, injection → security, unsafe step filter | Unit tests pass | Pending |

@@ -1,0 +1,15 @@
+# Fictional organisation settings modelled on the Association of Ghana Startups (AGS).
+# All names, contacts, and emails are made up for this demo.
+
+org_id: ags
+display_name: Association of Ghana Startups (Fictional)
+knowledge_base_dir: knowledge_base/ags
+
+# Replace this placeholder with the Gemini model name you choose in Google AI Studio.
+model_name: REPLACE_WITH_MODEL_NAME_FROM_AI_STUDIO
+
+it_contact_name: "AGS IT Support Desk (Fictional)"
+it_contact_email: ags-it-support@example.com
+database_path: data/tickets.db
+outbox_dir: outbox
+max_kb_matches: 3

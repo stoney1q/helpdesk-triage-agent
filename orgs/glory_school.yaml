@@ -1,0 +1,15 @@
+# Fictional organisation settings modelled on Glory School Complex.
+# All names, contacts, and emails are made up for this demo.
+
+org_id: glory_school
+display_name: Glory School Complex (Fictional)
+knowledge_base_dir: knowledge_base/glory_school
+
+# Replace this placeholder with the Gemini model name you choose in Google AI Studio.
+model_name: REPLACE_WITH_MODEL_NAME_FROM_AI_STUDIO
+
+it_contact_name: "School IT Helpdesk (Fictional)"
+it_contact_email: school-it-desk@example.org
+database_path: data/tickets.db
+outbox_dir: outbox
+max_kb_matches: 3
