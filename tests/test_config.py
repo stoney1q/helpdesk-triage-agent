@@ -23,7 +23,7 @@ def _valid_org_payload(org_id: str = "glory_school") -> dict[str, object]:
         "display_name": "Example Org (Fictional)",
         "knowledge_base_dir": f"knowledge_base/{org_id}",
         "model_name": "gemini-3.8-flash",
-        "fallback_models": ["gemini-helium", "gemini-hydrogen"],
+        "fallback_models": ["gemini-helium", "gemini-4-hydrogen"],
         "it_contact_name": "Example IT Desk (Fictional)",
         "it_contact_email": "it-desk@example.org",
         "database_path": "data/tickets.db",
@@ -55,7 +55,7 @@ def test_load_real_organisations(
     assert cfg.knowledge_base_dir == expected_kb
     assert cfg.it_contact_email.endswith(expected_email_domain)
     assert cfg.model_name == "gemini-3.8-flash"
-    assert cfg.fallback_models == ("gemini-helium", "gemini-hydrogen")
+    assert cfg.fallback_models == ("gemini-helium", "gemini-4-hydrogen")
     assert cfg.database_path == Path("data/tickets.db")
     assert cfg.outbox_dir == Path("outbox")
     assert cfg.max_kb_matches == 3

@@ -9,7 +9,7 @@ knowledge_base_dir: knowledge_base/ags
 model_name: gemini-3.8-flash
 fallback_models:
   - gemini-helium
-  - gemini-hydrogen
+  - gemini-4-hydrogen
 
 it_contact_name: "AGS IT Support Desk (Fictional)"
 it_contact_email: ags-it-support@example.com

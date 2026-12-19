@@ -9,7 +9,7 @@ knowledge_base_dir: knowledge_base/glory_school
 model_name: gemini-3.8-flash
 fallback_models:
   - gemini-helium
-  - gemini-hydrogen
+  - gemini-4-hydrogen
 
 it_contact_name: "School IT Helpdesk (Fictional)"
 it_contact_email: school-it-desk@example.org
