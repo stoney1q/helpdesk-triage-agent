@@ -26,6 +26,9 @@ INJECTION_ERROR_NOTE = "Potential prompt injection detected; escalated to IT."
 
 INVALID_OUTPUT_ERROR_NOTE = "Model returned invalid output twice; escalated to IT."
 RATE_LIMIT_ERROR_NOTE = "Daily model limit was reached; escalated to IT."
+ALL_MODELS_BUSY_ERROR_NOTE = (
+    "All models were rate limited or temporarily busy; IT has been notified."
+)
 MODEL_UNAVAILABLE_ERROR_NOTE = "Model service unavailable; escalated to IT."
 
 FALLBACK_SUMMARY = "This ticket could not be triaged automatically and has been escalated to IT."

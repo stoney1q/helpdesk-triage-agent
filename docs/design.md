@@ -135,11 +135,17 @@ reached).
 
 ## 7. Failure handling (N4)
 
-Invalid JSON or invalid values → retry once with the same prompt. If the retry
-also fails → fallback result: category `other`, priority `medium`, confidence
-`low`, no steps, escalated, `error_note` = "Model returned invalid output twice".
-API exceptions (network, auth) are treated the same way. The API key is never
-included in any error note.
+| Failure | Behaviour | Error / Escalation |
+|---------|-----------|--------------------|
+| Invalid JSON or invalid fields | Retry once on the same model; if it fails again, stop | `ModelOutputError` → `fallback_result(INVALID_OUTPUT_ERROR_NOTE)` |
+| HTTP 429 / quota exhausted | Do not retry same model, do not wait; move to next model in order | `RateLimitError` (if all exhausted → `AllModelsBusyError`) |
+| Temporary overload (`500`, `503`, `504`, `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED`) | Do not retry same model, do not wait; move to next model in order | `ModelOverloadedError` (if all busy → `AllModelsBusyError`) |
+| All models rate limited or overloaded | Escalate with busy note listing rate-limited and overloaded models | `AllModelsBusyError` → `fallback_result(ALL_MODELS_BUSY_ERROR_NOTE)` |
+| Auth / config / request errors (`400`, `401`, `403`, `404`, missing key) or network errors | Do not retry, do not fall back (so mistakes are not hidden) | `ModelUnavailableError` / `ConfigError` → `fallback_result(MODEL_UNAVAILABLE_ERROR_NOTE)` |
+
+The API key is never included in any error message or error note. All fallback
+results use `category="other"`, `priority="medium"`, `confidence="low"`,
+`needs_human=True`, and an IT-notified first step.
 
 ## 8. Prompt safety
 

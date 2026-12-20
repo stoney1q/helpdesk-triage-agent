@@ -36,12 +36,20 @@ class RateLimitError(RuntimeError):
     """Raised when a model hits HTTP 429 or its request quota is exhausted."""
 
 
+class ModelOverloadedError(RuntimeError):
+    """Raised when a model hits a temporary server-side overload (500/503/504)."""
+
+
+class AllModelsBusyError(RuntimeError):
+    """Raised when every configured model is rate limited or temporarily overloaded."""
+
+
 class ModelOutputError(ValueError):
     """Raised when the model returns invalid JSON or invalid fields after retry."""
 
 
 class ModelUnavailableError(RuntimeError):
-    """Raised when the model API fails for non-quota network or service errors."""
+    """Raised when the model API fails for non-retryable auth, config, or network errors."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +153,24 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     )
 
 
+def _is_overloaded_error(exc: Exception) -> bool:
+    """Return True if an SDK API error is a temporary server-side 500/503/504 failure."""
+    code = getattr(exc, "code", None)
+    status = str(getattr(exc, "status", "") or "").upper()
+    message = str(exc).upper()
+    return (
+        code in (500, 503, 504)
+        or any(
+            token in status
+            for token in ("UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED", "500", "503", "504")
+        )
+        or any(
+            token in message
+            for token in ("UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED", "500 ", "503 ", "504 ")
+        )
+    )
+
+
 def _load_gemini_api_key() -> str:
     """Load .env if present and return GEMINI_API_KEY without printing or logging it."""
     load_dotenv()
@@ -192,6 +218,10 @@ class GeminiClient:
             if _is_rate_limit_error(exc):
                 raise RateLimitError(
                     f"Rate limit or quota reached for model '{model_name}': {safe_msg}"
+                ) from None
+            if _is_overloaded_error(exc):
+                raise ModelOverloadedError(
+                    f"Model '{model_name}' is temporarily overloaded: {safe_msg}"
                 ) from None
             raise ModelUnavailableError(
                 f"Gemini API error for model '{model_name}': {safe_msg}"
@@ -339,16 +369,18 @@ def call_model_with_fallback(
     prompt: str,
     config: OrgConfig,
 ) -> ModelResponse:
-    """Invoke the model with one retry on invalid output and fallback on rate limits.
+    """Invoke the model with one retry on invalid output and fallback on 429/overload.
 
     Candidate order is config.model_name followed by config.fallback_models.
-    ModelUnavailableError is raised immediately without retrying.
+    RateLimitError and ModelOverloadedError skip directly to the next model
+    without retrying or waiting. ModelUnavailableError is raised immediately.
     """
     if isinstance(client, GeminiClient):
         validate_model_name(config)
 
     candidates = (config.model_name, *config.fallback_models)
     rate_limited_models: list[str] = []
+    overloaded_models: list[str] = []
 
     for model_name in candidates:
         for attempt in range(2):
@@ -356,6 +388,9 @@ def call_model_with_fallback(
                 raw_text = client.generate(prompt, model_name)
             except RateLimitError:
                 rate_limited_models.append(model_name)
+                break
+            except ModelOverloadedError:
+                overloaded_models.append(model_name)
                 break
 
             try:
@@ -367,5 +402,10 @@ def call_model_with_fallback(
                         f"Model '{model_name}' returned invalid output twice: {exc}"
                     ) from exc
 
-    tried = ", ".join(rate_limited_models)
-    raise RateLimitError(f"All configured models were rate limited: {tried}.")
+    details: list[str] = []
+    if rate_limited_models:
+        details.append(f"rate limited: {', '.join(rate_limited_models)}")
+    if overloaded_models:
+        details.append(f"overloaded: {', '.join(overloaded_models)}")
+    summary = "; ".join(details) if details else "no models available"
+    raise AllModelsBusyError(f"All configured models were unavailable ({summary}).")

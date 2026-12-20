@@ -6,6 +6,7 @@ import pytest
 
 from triage_agent.llm_client import RawTriageResponse
 from triage_agent.rules import (
+    ALL_MODELS_BUSY_ERROR_NOTE,
     INVALID_OUTPUT_ERROR_NOTE,
     MODEL_UNAVAILABLE_ERROR_NOTE,
     RATE_LIMIT_ERROR_NOTE,
@@ -248,6 +249,7 @@ def test_non_security_urgent_priority_is_never_downgraded() -> None:
     [
         INVALID_OUTPUT_ERROR_NOTE,
         RATE_LIMIT_ERROR_NOTE,
+        ALL_MODELS_BUSY_ERROR_NOTE,
         MODEL_UNAVAILABLE_ERROR_NOTE,
     ],
 )
@@ -270,6 +272,14 @@ def test_fallback_result_for_each_error_type(error_note: str) -> None:
 def test_rate_limit_error_note_mentions_daily_limit() -> None:
     """The rate-limit note clearly states the daily model limit was reached."""
     assert "daily model limit was reached" in RATE_LIMIT_ERROR_NOTE.lower()
+
+
+def test_all_models_busy_error_note_mentions_rate_limit_busy_and_it() -> None:
+    """The all-models-busy note says models were rate limited/busy and IT was notified."""
+    lowered = ALL_MODELS_BUSY_ERROR_NOTE.lower()
+    assert "rate limited" in lowered
+    assert "temporarily busy" in lowered
+    assert "it has been notified" in lowered
 
 
 EVAL_TICKETS_FROM_SPEC: tuple[tuple[int, str, bool], ...] = (

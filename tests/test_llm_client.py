@@ -10,10 +10,12 @@ import pytest
 from triage_agent.config import ConfigError, load_org_config
 from triage_agent.knowledge_base import Guide
 from triage_agent.llm_client import (
+    AllModelsBusyError,
     CallThrottle,
     FakeModelClient,
     GeminiClient,
     ModelOutputError,
+    ModelOverloadedError,
     ModelUnavailableError,
     RateLimitError,
     build_prompt,
@@ -174,8 +176,8 @@ def test_rate_limit_moves_immediately_to_next_model() -> None:
     assert [name for name, _ in fake.calls] == [cfg.model_name, cfg.fallback_models[0]]
 
 
-def test_all_models_rate_limited_raises_rate_limit_error() -> None:
-    """When every configured model returns RateLimitError, raise RateLimitError."""
+def test_all_models_rate_limited_raises_all_models_busy_error() -> None:
+    """When every configured model returns RateLimitError, raise AllModelsBusyError."""
     cfg = load_org_config("ags")
     fake = FakeModelClient([
         RateLimitError("limit 1"),
@@ -183,10 +185,182 @@ def test_all_models_rate_limited_raises_rate_limit_error() -> None:
         RateLimitError("limit 3"),
     ])
 
-    with pytest.raises(RateLimitError, match="All configured models were rate limited"):
+    with pytest.raises(AllModelsBusyError, match="rate limited"):
         call_model_with_fallback(fake, "prompt", cfg)
 
     assert [name for name, _ in fake.calls] == [cfg.model_name, *cfg.fallback_models]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        (500, "INTERNAL"),
+        (503, "UNAVAILABLE"),
+        (504, "DEADLINE_EXCEEDED"),
+    ],
+)
+def test_overloaded_moves_immediately_to_next_model(code: int, status: str) -> None:
+    """Temporary 500/503/504 errors skip retrying and move to the next model."""
+    cfg = load_org_config("glory_school")
+    fake = FakeModelClient([
+        ModelOverloadedError(f"{code} {status}"),
+        _valid_json(category="network"),
+    ])
+
+    response = call_model_with_fallback(fake, "prompt", cfg)
+
+    assert response.model_name == cfg.fallback_models[0]
+    assert [name for name, _ in fake.calls] == [cfg.model_name, cfg.fallback_models[0]]
+
+
+def test_all_models_overloaded_raises_all_models_busy_error() -> None:
+    """Overload on every configured model raises AllModelsBusyError listing them."""
+    cfg = load_org_config("ags")
+    fake = FakeModelClient([
+        ModelOverloadedError("503 UNAVAILABLE"),
+        ModelOverloadedError("500 INTERNAL"),
+        ModelOverloadedError("504 DEADLINE_EXCEEDED"),
+    ])
+
+    with pytest.raises(AllModelsBusyError) as exc_info:
+        call_model_with_fallback(fake, "prompt", cfg)
+
+    message = str(exc_info.value)
+    assert "overloaded" in message
+    for model_name in (cfg.model_name, *cfg.fallback_models):
+        assert model_name in message
+
+
+def test_mix_of_rate_limit_and_overload_raises_all_models_busy_error() -> None:
+    """A mix of rate-limit and overload failures lists both categories."""
+    cfg = load_org_config("glory_school")
+    fake = FakeModelClient([
+        RateLimitError("429 quota"),
+        ModelOverloadedError("503 UNAVAILABLE"),
+        RateLimitError("429 quota"),
+    ])
+
+    with pytest.raises(AllModelsBusyError) as exc_info:
+        call_model_with_fallback(fake, "prompt", cfg)
+
+    message = str(exc_info.value)
+    assert f"rate limited: {cfg.model_name}, {cfg.fallback_models[1]}" in message
+    assert f"overloaded: {cfg.fallback_models[0]}" in message
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "expected_exc"),
+    [
+        (429, "RESOURCE_EXHAUSTED", RateLimitError),
+        (500, "INTERNAL", ModelOverloadedError),
+        (503, "UNAVAILABLE", ModelOverloadedError),
+        (504, "DEADLINE_EXCEEDED", ModelOverloadedError),
+        (400, "INVALID_ARGUMENT", ModelUnavailableError),
+        (401, "UNAUTHENTICATED", ModelUnavailableError),
+        (403, "PERMISSION_DENIED", ModelUnavailableError),
+        (404, "NOT_FOUND", ModelUnavailableError),
+    ],
+)
+def test_gemini_client_classifies_api_errors_and_redacts_key(
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    status: str,
+    expected_exc: type[Exception],
+) -> None:
+    """GeminiClient maps HTTP codes accurately and strips the API key from messages."""
+    from google.genai import errors
+
+    fake_key = "DUMMY-SECRET-KEY-XYZ-999"
+    monkeypatch.setenv("GEMINI_API_KEY", fake_key)
+    monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
+
+    fake_clock = _FakeClock()
+    client = GeminiClient(clock=fake_clock.clock, sleep=fake_clock.sleep)
+
+    def _raise_api_error(**_kwargs: object) -> object:
+        raise errors.APIError(
+            code,
+            {"error": {"code": code, "message": f"failed with key={fake_key}", "status": status}},
+        )
+
+    monkeypatch.setattr(client._client.models, "generate_content", _raise_api_error)
+
+    with pytest.raises(expected_exc) as exc_info:
+        client.generate("prompt", "gemini-3.8-flash")
+
+    assert fake_key not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+def test_config_or_auth_error_stops_without_fallback(status_code: int) -> None:
+    """400/401/403/404 mapped to ModelUnavailableError stop immediately."""
+    cfg = load_org_config("glory_school")
+    fake = FakeModelClient([
+        ModelUnavailableError(f"HTTP {status_code}"),
+        _valid_json(),
+    ])
+
+    with pytest.raises(ModelUnavailableError, match=str(status_code)):
+        call_model_with_fallback(fake, "prompt", cfg)
+
+    assert len(fake.calls) == 1
+
+
+def test_throttle_spaces_retries_after_overload_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fallback after 503 does not wait, while retrying the fallback model waits 13s."""
+    from google.genai import errors
+
+    monkeypatch.setenv("GEMINI_API_KEY", "DUMMY-KEY")
+    monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
+    fake_clock = _FakeClock()
+    client = GeminiClient(
+        min_interval_seconds=13.0,
+        clock=fake_clock.clock,
+        sleep=fake_clock.sleep,
+    )
+    replies: list[object] = [
+        errors.APIError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}}),
+        "not json",
+        _valid_json(category="hardware"),
+    ]
+
+    def _fake_generate_content(**_kwargs: object) -> object:
+        item = replies.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return type("Resp", (), {"text": item})()
+
+    monkeypatch.setattr(client._client.models, "generate_content", _fake_generate_content)
+    cfg = load_org_config("glory_school")
+
+    response = call_model_with_fallback(client, "prompt", cfg)
+
+    assert response.model_name == cfg.fallback_models[0]
+    assert fake_clock.sleeps == [13.0]
+
+
+def test_gemini_client_redacts_key_on_network_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Network/connection exceptions raise ModelUnavailableError without leaking the key."""
+    fake_key = "DUMMY-NETWORK-SECRET-777"
+    monkeypatch.setenv("GEMINI_API_KEY", fake_key)
+    monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
+
+    fake_clock = _FakeClock()
+    client = GeminiClient(clock=fake_clock.clock, sleep=fake_clock.sleep)
+
+    def _raise_conn_error(**_kwargs: object) -> object:
+        raise ConnectionError(f"dial failed for key={fake_key}")
+
+    monkeypatch.setattr(client._client.models, "generate_content", _raise_conn_error)
+
+    with pytest.raises(ModelUnavailableError) as exc_info:
+        client.generate("prompt", "gemini-3.8-flash")
+
+    assert fake_key not in str(exc_info.value)
 
 
 def test_model_unavailable_raises_without_retry() -> None:
