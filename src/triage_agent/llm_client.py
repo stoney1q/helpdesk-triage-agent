@@ -9,7 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from dotenv import load_dotenv
 
@@ -50,6 +50,10 @@ class ModelOutputError(ValueError):
 
 class ModelUnavailableError(RuntimeError):
     """Raised when the model API fails for non-retryable auth, config, or network errors."""
+
+    def __init__(self, message: str, *, is_config_error: bool = False) -> None:
+        super().__init__(message)
+        self.is_config_error = is_config_error
 
 
 @dataclass(frozen=True)
@@ -171,6 +175,21 @@ def _is_overloaded_error(exc: Exception) -> bool:
     )
 
 
+def _is_config_or_auth_error(exc: Exception) -> bool:
+    """Return True for non-retryable client config/auth errors (400, 401, 403, 404)."""
+    code = getattr(exc, "code", None)
+    status = str(getattr(exc, "status", "") or "").upper()
+    message = str(exc).upper()
+    return (
+        code in (400, 401, 403, 404)
+        or any(
+            token in status
+            for token in ("INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "NOT_FOUND")
+        )
+        or any(token in message for token in ("API_KEY_INVALID", "API KEY NOT VALID"))
+    )
+
+
 def _load_gemini_api_key() -> str:
     """Load .env if present and return GEMINI_API_KEY without printing or logging it."""
     load_dotenv()
@@ -191,6 +210,7 @@ class GeminiClient:
         min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        client_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self._api_key = _load_gemini_api_key()
         self._throttle = CallThrottle(
@@ -198,9 +218,12 @@ class GeminiClient:
             clock=clock,
             sleep=sleep,
         )
-        from google import genai  # Imported lazily so offline tests stay lightweight.
+        if client_factory is None:
+            from google import genai  # Imported lazily so offline tests stay lightweight.
 
-        self._client = genai.Client(api_key=self._api_key)
+            self._client = genai.Client(api_key=self._api_key)
+        else:
+            self._client = client_factory(self._api_key)
 
     def generate(self, prompt: str, model_name: str) -> str:
         """Send a JSON-formatted generation request to Gemini with per-model throttling."""
@@ -224,12 +247,14 @@ class GeminiClient:
                     f"Model '{model_name}' is temporarily overloaded: {safe_msg}"
                 ) from None
             raise ModelUnavailableError(
-                f"Gemini API error for model '{model_name}': {safe_msg}"
+                f"Gemini API error for model '{model_name}': {safe_msg}",
+                is_config_error=_is_config_or_auth_error(exc),
             ) from None
         except Exception as exc:
             safe_msg = _redact_secret(str(exc), self._api_key)
             raise ModelUnavailableError(
-                f"Could not reach Gemini model '{model_name}': {safe_msg}"
+                f"Could not reach Gemini model '{model_name}': {safe_msg}",
+                is_config_error=False,
             ) from None
 
         return response.text or ""

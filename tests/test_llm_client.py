@@ -275,7 +275,6 @@ def test_gemini_client_classifies_api_errors_and_redacts_key(
     monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
 
     fake_clock = _FakeClock()
-    client = GeminiClient(clock=fake_clock.clock, sleep=fake_clock.sleep)
 
     def _raise_api_error(**_kwargs: object) -> object:
         raise errors.APIError(
@@ -283,7 +282,16 @@ def test_gemini_client_classifies_api_errors_and_redacts_key(
             {"error": {"code": code, "message": f"failed with key={fake_key}", "status": status}},
         )
 
-    monkeypatch.setattr(client._client.models, "generate_content", _raise_api_error)
+    fake_sdk_client = type(
+        "FakeSDK",
+        (),
+        {"models": type("FakeModels", (), {"generate_content": staticmethod(_raise_api_error)})()},
+    )()
+    client = GeminiClient(
+        clock=fake_clock.clock,
+        sleep=fake_clock.sleep,
+        client_factory=lambda _key: fake_sdk_client,
+    )
 
     with pytest.raises(expected_exc) as exc_info:
         client.generate("prompt", "gemini-3.8-flash")
@@ -315,11 +323,6 @@ def test_throttle_spaces_retries_after_overload_fallback(
     monkeypatch.setenv("GEMINI_API_KEY", "DUMMY-KEY")
     monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
     fake_clock = _FakeClock()
-    client = GeminiClient(
-        min_interval_seconds=13.0,
-        clock=fake_clock.clock,
-        sleep=fake_clock.sleep,
-    )
     replies: list[object] = [
         errors.APIError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}}),
         "not json",
@@ -332,7 +335,17 @@ def test_throttle_spaces_retries_after_overload_fallback(
             raise item
         return type("Resp", (), {"text": item})()
 
-    monkeypatch.setattr(client._client.models, "generate_content", _fake_generate_content)
+    fake_sdk_client = type(
+        "FakeSDK",
+        (),
+        {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_generate_content)})()},
+    )()
+    client = GeminiClient(
+        min_interval_seconds=13.0,
+        clock=fake_clock.clock,
+        sleep=fake_clock.sleep,
+        client_factory=lambda _key: fake_sdk_client,
+    )
     cfg = load_org_config("glory_school")
 
     response = call_model_with_fallback(client, "prompt", cfg)
@@ -350,12 +363,20 @@ def test_gemini_client_redacts_key_on_network_error(
     monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
 
     fake_clock = _FakeClock()
-    client = GeminiClient(clock=fake_clock.clock, sleep=fake_clock.sleep)
 
     def _raise_conn_error(**_kwargs: object) -> object:
         raise ConnectionError(f"dial failed for key={fake_key}")
 
-    monkeypatch.setattr(client._client.models, "generate_content", _raise_conn_error)
+    fake_sdk_client = type(
+        "FakeSDK",
+        (),
+        {"models": type("FakeModels", (), {"generate_content": staticmethod(_raise_conn_error)})()},
+    )()
+    client = GeminiClient(
+        clock=fake_clock.clock,
+        sleep=fake_clock.sleep,
+        client_factory=lambda _key: fake_sdk_client,
+    )
 
     with pytest.raises(ModelUnavailableError) as exc_info:
         client.generate("prompt", "gemini-3.8-flash")

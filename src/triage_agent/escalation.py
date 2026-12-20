@@ -24,6 +24,11 @@ INJECTION_WARNING = (
 )
 
 _SAFE_ORG_ID_PATTERN = re.compile(r"^[a-z0-9_-]+$")
+_QUOTED_MARKER_PATTERN = re.compile(
+    r"-*[ \t]*(?:begin|end)[ \t]+quoted[ \t]+ticket[ \t]*-*",
+    re.IGNORECASE,
+)
+_REMOVED_MARKER_TEXT = "[marker removed]"
 
 _RULE_NOTE_DESCRIPTIONS: dict[str, str] = {
     "security_forced_urgent_and_escalated": (
@@ -109,9 +114,15 @@ def _format_first_steps(steps: tuple[str, ...]) -> str:
     return "\n".join(lines)
 
 
+def _neutralise_quoted_markers(text: str) -> str:
+    """Replace any text resembling our quoted-ticket block markers."""
+    return _QUOTED_MARKER_PATTERN.sub(_REMOVED_MARKER_TEXT, text)
+
+
 def _format_quoted_ticket(ticket_text: str) -> str:
-    """Sanitise, cap at 1000 characters, and quote original ticket text."""
+    """Sanitise, neutralise markers, cap at 1000 chars, and prefix every line with '> '."""
     sanitised = _strip_control_and_zero_width(ticket_text, keep_newlines=True)
+    sanitised = _neutralise_quoted_markers(sanitised)
     truncated = False
     if len(sanitised) > MAX_TICKET_TEXT_LENGTH:
         sanitised = sanitised[:MAX_TICKET_TEXT_LENGTH]
