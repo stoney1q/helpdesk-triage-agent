@@ -37,6 +37,9 @@ def main() -> None:
     response = call_model_with_fallback(client, prompt, config)
 
     print(f"Model used: {response.model_name}")
+    print("Attempts:")
+    for attempt in response.attempts:
+        print(f"  - {attempt.model_name}: {attempt.outcome}")
     print(f"Result: {response.result}")
 
 

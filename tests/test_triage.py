@@ -14,6 +14,7 @@ from triage_agent.llm_client import (
     AllModelsBusyError,
     FakeModelClient,
     ModelOutputError,
+    ModelOverloadedError,
     ModelUnavailableError,
     RateLimitError,
 )
@@ -26,9 +27,11 @@ from triage_agent.rules import (
 from triage_agent.storage import get_ticket, init_db, list_tickets
 from triage_agent.triage import (
     MAX_TICKET_LENGTH,
+    PROJECT_ROOT,
     TRUNCATION_RULE_NOTE,
     TRUNCATION_WARNING,
     TriageOutcome,
+    format_escalation_path,
     triage_ticket,
 )
 
@@ -112,7 +115,10 @@ def test_security_ticket_forces_urgent_and_escalates(tmp_path: Path) -> None:
     stored = get_ticket(db_path, outcome.ticket_id)
     assert stored is not None
     assert stored.escalated is True
-    assert stored.escalation_file == str(outcome.escalation_file)
+    # tmp_path is outside the project root, so only the file name is stored in SQLite.
+    assert stored.escalation_file == outcome.escalation_file.name
+    assert "/" not in stored.escalation_file
+    assert "\\" not in stored.escalation_file
 
 
 def test_low_confidence_ticket_escalates(tmp_path: Path) -> None:
@@ -360,9 +366,68 @@ def test_rate_limit_fallback_records_second_model_name(tmp_path: Path) -> None:
     )
 
     assert outcome.result.model_used == "gemini-helium"
+    assert outcome.warnings == ("gemini-3.8-flash skipped: rate_limited",)
     stored = get_ticket(db_path, outcome.ticket_id)
     assert stored is not None
     assert stored.model_used == "gemini-helium"
+
+
+def test_overloaded_fallback_adds_warning_and_no_raw_error(tmp_path: Path) -> None:
+    """Overloaded primary adds a clean skipped warning with no raw error message."""
+    db_path = tmp_path / "tickets.db"
+    outbox = tmp_path / "outbox"
+    fake = FakeModelClient([
+        ModelOverloadedError("SECRET_RAW_DETAIL_503"),
+        _reply(category="hardware"),
+    ])
+
+    outcome = triage_ticket(
+        "glory_school",
+        "Projector shows no display.",
+        client=fake,
+        db_path=db_path,
+        outbox_dir=outbox,
+        sleep=_noop_sleep,
+    )
+
+    assert outcome.result.model_used == "gemini-helium"
+    assert outcome.warnings == ("gemini-3.8-flash skipped: overloaded",)
+    assert "SECRET_RAW_DETAIL_503" not in " ".join(outcome.warnings)
+
+
+def test_all_models_busy_adds_warning_for_each_skipped_model(tmp_path: Path) -> None:
+    """When every model is busy, outcome.warnings records each skipped model."""
+    db_path = tmp_path / "tickets.db"
+    outbox = tmp_path / "outbox"
+    fake = FakeModelClient([
+        ModelOverloadedError("busy 1"),
+        RateLimitError("429 2"),
+        ModelOverloadedError("busy 3"),
+    ])
+
+    outcome = triage_ticket(
+        "ags",
+        "Email is not loading.",
+        client=fake,
+        db_path=db_path,
+        outbox_dir=outbox,
+        sleep=_noop_sleep,
+    )
+
+    assert outcome.warnings == (
+        "gemini-3.8-flash skipped: overloaded",
+        "gemini-helium skipped: rate_limited",
+        "gemini-4-hydrogen skipped: overloaded",
+    )
+
+
+def test_format_escalation_path_relative_inside_project_root() -> None:
+    """Paths inside project root are stored as forward-slash relative paths."""
+    inside = PROJECT_ROOT / "outbox" / "ticket-000001-glory_school.txt"
+    outside = Path("C:/nonexistent_other_dir/outbox/ticket-000001-glory_school.txt")
+
+    assert format_escalation_path(inside) == "outbox/ticket-000001-glory_school.txt"
+    assert format_escalation_path(outside) == "ticket-000001-glory_school.txt"
 
 
 def test_all_15_eval_tickets_through_triage_core(tmp_path: Path) -> None:

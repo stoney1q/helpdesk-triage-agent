@@ -72,11 +72,34 @@ SQLite table `tickets` (`PRAGMA user_version = 1`):
 | confidence | TEXT NOT NULL | |
 | needs_human | INTEGER NOT NULL | `0`/`1`, final flag after rules |
 | escalated | INTEGER NOT NULL DEFAULT 0 | `0`/`1`, set when draft written |
-| escalation_file | TEXT NULL | path to draft file in `outbox/` |
+| escalation_file | TEXT NULL | path relative to project root with forward slashes (or filename if outside root) |
 | error_note | TEXT NULL | e.g. invalid output, rate limit, injection |
 | model_used | TEXT NULL | model name that produced output |
 | injection_detected | INTEGER NOT NULL | `0`/`1` |
 | rule_notes | TEXT NOT NULL | JSON list of rule note strings |
+
+Sample escalated row:
+
+```text
+StoredTicket(
+    id=1,
+    created_at='2026-12-20T00:19:01.162027+00:00',
+    organisation='glory_school',
+    ticket_text='I clicked a link in an email saying I won a prize and now my screen keeps flashing.',
+    category='security',
+    priority='urgent',
+    summary='Suspicious email link clicked on lab PC.',
+    first_steps=('Stop using the device.', 'Wait for IT.'),
+    confidence='high',
+    needs_human=True,
+    escalated=True,
+    escalation_file='outbox/ticket-000001-glory_school.txt',
+    error_note=None,
+    model_used='gemini-3.8-flash',
+    injection_detected=False,
+    rule_notes=('security_forced_urgent_and_escalated',)
+)
+```
 
 ## 5. Result shape
 

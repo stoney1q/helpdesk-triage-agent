@@ -14,6 +14,7 @@ from triage_agent.knowledge_base import Guide, load_org_guides, match_guides
 from triage_agent.llm_client import (
     AllModelsBusyError,
     GeminiClient,
+    ModelAttempt,
     ModelClient,
     ModelOutputError,
     ModelOverloadedError,
@@ -35,11 +36,33 @@ from triage_agent.rules import (
 )
 from triage_agent.storage import init_db, mark_escalated, save_ticket
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MAX_TICKET_LENGTH = 2000
 TRUNCATION_RULE_NOTE = "ticket_truncated"
 TRUNCATION_WARNING = (
     f"Ticket text exceeded {MAX_TICKET_LENGTH} characters and was truncated before processing."
 )
+
+
+def format_escalation_path(draft_path: Path, project_root: Path = PROJECT_ROOT) -> str:
+    """Format an escalation draft path relative to project_root with forward slashes.
+
+    If draft_path is outside project_root, return only the file name.
+    """
+    resolved_draft = Path(draft_path).resolve()
+    resolved_root = Path(project_root).resolve()
+    if resolved_draft.is_relative_to(resolved_root):
+        return resolved_draft.relative_to(resolved_root).as_posix()
+    return resolved_draft.name
+
+
+def _attempt_warnings(attempts: tuple[ModelAttempt, ...]) -> list[str]:
+    """Build warning strings for every skipped model attempt."""
+    return [
+        f"{attempt.model_name} skipped: {attempt.outcome}"
+        for attempt in attempts
+        if attempt.outcome != "answered"
+    ]
 
 
 @dataclass(frozen=True)
@@ -120,7 +143,7 @@ def _run_model_and_rules(
     guides_loader: Callable[[OrgConfig], list[Guide]],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
-) -> TriageResult:
+) -> tuple[TriageResult, list[str]]:
     """Match guides, invoke the model (lazy-creating GeminiClient), and apply rules."""
     guides = guides_loader(config)
     matched = match_guides(working_ticket_text, guides, config.max_kb_matches)
@@ -134,18 +157,21 @@ def _run_model_and_rules(
 
     try:
         response = call_model_with_fallback(active_client, prompt, config)
-    except ModelOutputError:
-        return fallback_result(INVALID_OUTPUT_ERROR_NOTE)
+    except ModelOutputError as exc:
+        return fallback_result(INVALID_OUTPUT_ERROR_NOTE), _attempt_warnings(exc.attempts)
     except RateLimitError:
-        return fallback_result(RATE_LIMIT_ERROR_NOTE)
-    except (AllModelsBusyError, ModelOverloadedError):
-        return fallback_result(ALL_MODELS_BUSY_ERROR_NOTE)
+        return fallback_result(RATE_LIMIT_ERROR_NOTE), []
+    except AllModelsBusyError as exc:
+        return fallback_result(ALL_MODELS_BUSY_ERROR_NOTE), _attempt_warnings(exc.attempts)
+    except ModelOverloadedError:
+        return fallback_result(ALL_MODELS_BUSY_ERROR_NOTE), []
     except ModelUnavailableError as exc:
         if exc.is_config_error:
             raise
-        return fallback_result(MODEL_UNAVAILABLE_ERROR_NOTE)
+        return fallback_result(MODEL_UNAVAILABLE_ERROR_NOTE), []
 
-    return apply_rules(response.result, full_ticket_text, model_used=response.model_name)
+    result = apply_rules(response.result, full_ticket_text, model_used=response.model_name)
+    return result, _attempt_warnings(response.attempts)
 
 
 def triage_ticket(
@@ -180,7 +206,7 @@ def triage_ticket(
         result = build_injection_result(verdict.reason)
     else:
         loader = load_org_guides if guides_loader is None else guides_loader
-        result = _run_model_and_rules(
+        result, model_warnings = _run_model_and_rules(
             config,
             full_ticket_text=full_cleaned,
             working_ticket_text=working_text,
@@ -189,6 +215,7 @@ def triage_ticket(
             clock=clock,
             sleep=sleep,
         )
+        warnings.extend(model_warnings)
 
     if was_truncated:
         result = _add_truncation_note(result)
@@ -200,7 +227,8 @@ def triage_ticket(
     if result.needs_human:
         try:
             draft_path = write_escalation_draft(config, ticket_id, working_text, result)
-            mark_escalated(config.database_path, ticket_id, draft_path)
+            stored_path = format_escalation_path(draft_path)
+            mark_escalated(config.database_path, ticket_id, stored_path)
             escalated = True
             escalation_file = draft_path
         except EscalationError:

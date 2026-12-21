@@ -40,12 +40,20 @@ class ModelOverloadedError(RuntimeError):
     """Raised when a model hits a temporary server-side overload (500/503/504)."""
 
 
+class ModelOutputError(ValueError):
+    """Raised when the model returns invalid JSON or invalid fields after retry."""
+
+    def __init__(self, message: str, *, attempts: tuple[ModelAttempt, ...] = ()) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+
+
 class AllModelsBusyError(RuntimeError):
     """Raised when every configured model is rate limited or temporarily overloaded."""
 
-
-class ModelOutputError(ValueError):
-    """Raised when the model returns invalid JSON or invalid fields after retry."""
+    def __init__(self, message: str, *, attempts: tuple[ModelAttempt, ...] = ()) -> None:
+        super().__init__(message)
+        self.attempts = attempts
 
 
 class ModelUnavailableError(RuntimeError):
@@ -69,11 +77,20 @@ class RawTriageResponse:
 
 
 @dataclass(frozen=True)
+class ModelAttempt:
+    """Outcome record for a single model tried during call_model_with_fallback."""
+
+    model_name: str
+    outcome: str  # One of: answered, rate_limited, overloaded, invalid_output
+
+
+@dataclass(frozen=True)
 class ModelResponse:
-    """Validated triage response paired with the model name that produced it."""
+    """Validated triage response paired with the answering model and attempt history."""
 
     result: RawTriageResponse
     model_name: str
+    attempts: tuple[ModelAttempt, ...] = ()
 
 
 class ModelClient(Protocol):
@@ -406,6 +423,7 @@ def call_model_with_fallback(
     candidates = (config.model_name, *config.fallback_models)
     rate_limited_models: list[str] = []
     overloaded_models: list[str] = []
+    attempts: list[ModelAttempt] = []
 
     for model_name in candidates:
         for attempt in range(2):
@@ -413,18 +431,27 @@ def call_model_with_fallback(
                 raw_text = client.generate(prompt, model_name)
             except RateLimitError:
                 rate_limited_models.append(model_name)
+                attempts.append(ModelAttempt(model_name=model_name, outcome="rate_limited"))
                 break
             except ModelOverloadedError:
                 overloaded_models.append(model_name)
+                attempts.append(ModelAttempt(model_name=model_name, outcome="overloaded"))
                 break
 
             try:
                 validated = parse_and_validate_response(raw_text)
-                return ModelResponse(result=validated, model_name=model_name)
+                attempts.append(ModelAttempt(model_name=model_name, outcome="answered"))
+                return ModelResponse(
+                    result=validated,
+                    model_name=model_name,
+                    attempts=tuple(attempts),
+                )
             except ModelOutputError as exc:
                 if attempt == 1:
+                    attempts.append(ModelAttempt(model_name=model_name, outcome="invalid_output"))
                     raise ModelOutputError(
-                        f"Model '{model_name}' returned invalid output twice: {exc}"
+                        f"Model '{model_name}' returned invalid output twice: {exc}",
+                        attempts=tuple(attempts),
                     ) from exc
 
     details: list[str] = []
@@ -433,4 +460,7 @@ def call_model_with_fallback(
     if overloaded_models:
         details.append(f"overloaded: {', '.join(overloaded_models)}")
     summary = "; ".join(details) if details else "no models available"
-    raise AllModelsBusyError(f"All configured models were unavailable ({summary}).")
+    raise AllModelsBusyError(
+        f"All configured models were unavailable ({summary}).",
+        attempts=tuple(attempts),
+    )

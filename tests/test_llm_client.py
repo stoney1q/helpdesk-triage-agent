@@ -14,6 +14,7 @@ from triage_agent.llm_client import (
     CallThrottle,
     FakeModelClient,
     GeminiClient,
+    ModelAttempt,
     ModelOutputError,
     ModelOverloadedError,
     ModelUnavailableError,
@@ -61,6 +62,7 @@ def test_valid_reply_returns_result_and_model_name() -> None:
     response = call_model_with_fallback(fake, "prompt", cfg)
 
     assert response.model_name == cfg.model_name
+    assert response.attempts == (ModelAttempt(cfg.model_name, "answered"),)
     assert response.result.category == "hardware"
     assert response.result.priority == "medium"
     assert response.result.confidence == "high"
@@ -94,9 +96,10 @@ def test_bad_json_twice_raises_model_output_error() -> None:
     cfg = load_org_config("ags")
     fake = FakeModelClient(["{broken", "{still broken"])
 
-    with pytest.raises(ModelOutputError, match="invalid output twice"):
+    with pytest.raises(ModelOutputError, match="invalid output twice") as exc_info:
         call_model_with_fallback(fake, "prompt", cfg)
 
+    assert exc_info.value.attempts == (ModelAttempt(cfg.model_name, "invalid_output"),)
     assert [name for name, _ in fake.calls] == [cfg.model_name, cfg.model_name]
 
 
@@ -173,6 +176,10 @@ def test_rate_limit_moves_immediately_to_next_model() -> None:
     response = call_model_with_fallback(fake, "prompt", cfg)
 
     assert response.model_name == cfg.fallback_models[0]
+    assert response.attempts == (
+        ModelAttempt(cfg.model_name, "rate_limited"),
+        ModelAttempt(cfg.fallback_models[0], "answered"),
+    )
     assert [name for name, _ in fake.calls] == [cfg.model_name, cfg.fallback_models[0]]
 
 
@@ -210,6 +217,10 @@ def test_overloaded_moves_immediately_to_next_model(code: int, status: str) -> N
     response = call_model_with_fallback(fake, "prompt", cfg)
 
     assert response.model_name == cfg.fallback_models[0]
+    assert response.attempts == (
+        ModelAttempt(cfg.model_name, "overloaded"),
+        ModelAttempt(cfg.fallback_models[0], "answered"),
+    )
     assert [name for name, _ in fake.calls] == [cfg.model_name, cfg.fallback_models[0]]
 
 
@@ -227,6 +238,11 @@ def test_all_models_overloaded_raises_all_models_busy_error() -> None:
 
     message = str(exc_info.value)
     assert "overloaded" in message
+    assert exc_info.value.attempts == (
+        ModelAttempt(cfg.model_name, "overloaded"),
+        ModelAttempt(cfg.fallback_models[0], "overloaded"),
+        ModelAttempt(cfg.fallback_models[1], "overloaded"),
+    )
     for model_name in (cfg.model_name, *cfg.fallback_models):
         assert model_name in message
 

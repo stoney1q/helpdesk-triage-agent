@@ -14,7 +14,7 @@ approval, then commit to git before the next one.
 | 6 | Storage: SQLite table + save function | Unit tests pass (temp DB) | Done |
 | 7 | Escalation: draft email builder writing to outbox | Unit tests pass (temp dir) | Done |
 | 8 | Triage core: connect all modules into one function | Unit tests pass with fake model | Done |
-| 9 | CLI chat: pick org, type tickets, see results | Manual run + tests | Pending |
+| 9 | CLI chat: pick org, type tickets, see results | Manual run + tests | Done |
 | 10 | Evaluation script + 15 labelled tickets | Prints category and priority accuracy | Pending |
 | 11 | Streamlit page reusing triage core | Page runs locally | Pending |
 | 12 | README: setup, design, eval results, known limits, security note | Reviewed | Pending |
