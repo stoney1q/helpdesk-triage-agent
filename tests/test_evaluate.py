@@ -36,6 +36,21 @@ def _eval_tickets() -> list[evaluate.EvalTicket]:
     return evaluate.load_eval_tickets()
 
 
+def _fake_clock() -> float:
+    """Deterministic fake monotonic clock so evaluation tests never use real time."""
+    return 100.0
+
+
+def _noop_sleep(_seconds: float) -> None:
+    """No-op sleep so evaluation tests never wait."""
+
+
+@pytest.fixture(autouse=True)
+def _stub_git_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Avoid spawning a real git subprocess on every offline evaluation test."""
+    monkeypatch.setattr(evaluate, "_get_git_commit", lambda: "testsha")
+
+
 def test_eval_tickets_json_has_all_15_tickets() -> None:
     """eval/tickets.json contains the 15 spec tickets with valid org names."""
     tickets = _eval_tickets()
@@ -54,6 +69,8 @@ def test_plan_makes_zero_calls_and_writes_nothing(tmp_path: Path) -> None:
         argv=["--plan", "--model", "gemini-3.8-flash", "--results-dir", str(results_dir)],
         output_fn=outputs.append,
         client=fake,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     joined = "\n".join(outputs)
@@ -77,6 +94,8 @@ def test_confirmation_declined_makes_zero_calls(tmp_path: Path) -> None:
         input_fn=lambda _prompt: "n",
         output_fn=outputs.append,
         client=fake,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
         today="2026-12-21",
     )
 
@@ -87,18 +106,23 @@ def test_confirmation_declined_makes_zero_calls(tmp_path: Path) -> None:
 
 
 def test_fake_mode_prints_loud_banner_and_writes_no_file(tmp_path: Path) -> None:
-    """--fake checks plumbing end to end, prints banner, and writes no results file."""
+    """--fake checks plumbing end to end, prints banner at start and end, and writes no file."""
     results_dir = tmp_path / "results"
     outputs: list[str] = []
 
     code = evaluate.main(
         argv=["--fake", "--results-dir", str(results_dir)],
         output_fn=outputs.append,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     joined = "\n".join(outputs)
     assert code == 0
-    assert evaluate.FAKE_MODE_BANNER in joined
+    assert outputs[0] == evaluate.FAKE_MODE_BANNER
+    assert outputs[1] != evaluate.FAKE_MODE_BANNER
+    assert outputs[-1] == evaluate.FAKE_MODE_BANNER
+    assert outputs.count(evaluate.FAKE_MODE_BANNER) == 2
     assert "Scored tickets (15): category 100.0%, priority 100.0%, both 100.0%" in joined
     assert "Model-only scored tickets (14): category 100.0%, priority 100.0%, both 100.0%" in joined
     assert "Pre-screened tickets (0 model requests): 1" in joined
@@ -131,7 +155,8 @@ def test_accuracy_math_mixed_right_wrong_and_prescreened(tmp_path: Path) -> None
         output_fn=outputs.append,
         client=fake,
         today="2026-12-21",
-        sleep=lambda _s: None,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     assert code == 0
@@ -171,7 +196,8 @@ def test_rate_limit_stops_saves_progress_and_resume_continues(tmp_path: Path) ->
         output_fn=outputs_1.append,
         client=first_fake,
         today="2026-12-21",
-        sleep=lambda _s: None,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     assert code_1 == 1
@@ -196,7 +222,8 @@ def test_rate_limit_stops_saves_progress_and_resume_continues(tmp_path: Path) ->
         output_fn=outputs_2.append,
         client=second_fake,
         today="2026-12-21",
-        sleep=lambda _s: None,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     assert code_2 == 0
@@ -222,6 +249,8 @@ def test_resume_refuses_different_model(tmp_path: Path) -> None:
         input_fn=lambda _prompt: "y",
         output_fn=outputs.append,
         client=FakeModelClient([]),
+        clock=_fake_clock,
+        sleep=_noop_sleep,
         today="2026-12-21",
     )
 
@@ -261,7 +290,8 @@ def test_results_written_after_every_ticket_and_real_data_untouched(
         output_fn=outputs.append,
         client=FakeModelClient(scripted),
         today="2026-12-21",
-        sleep=lambda _s: None,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     assert code == 0
@@ -283,6 +313,8 @@ def test_config_error_stops_without_saving_failed_ticket(tmp_path: Path) -> None
         input_fn=lambda _prompt: "y",
         output_fn=outputs.append,
         client=fake,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
         today="2026-12-21",
     )
 
@@ -309,7 +341,8 @@ def test_not_scored_invalid_output_not_counted_as_wrong(tmp_path: Path) -> None:
         output_fn=outputs.append,
         client=FakeModelClient(scripted),
         today="2026-12-21",
-        sleep=lambda _s: None,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     assert code == 0
@@ -332,7 +365,8 @@ def test_overload_stops_and_saves_like_rate_limit(tmp_path: Path) -> None:
         output_fn=outputs.append,
         client=FakeModelClient([ModelOverloadedError("503")]),
         today="2026-12-21",
-        sleep=lambda _s: None,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
     )
 
     assert code == 1

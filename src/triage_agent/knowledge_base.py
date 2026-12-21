@@ -10,6 +10,8 @@ from typing import Any
 
 import yaml
 
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 from triage_agent.config import OrgConfig
 
 ALLOWED_CATEGORIES: frozenset[str] = frozenset(
@@ -42,7 +44,7 @@ def _split_front_matter(text: str, path: Path) -> tuple[dict[str, Any], str]:
 
     raw_meta, raw_body = match.group(1), match.group(2) or ""
     try:
-        metadata = yaml.safe_load(raw_meta)
+        metadata = yaml.load(raw_meta, Loader=_YAML_LOADER)
     except yaml.YAMLError as exc:
         raise KnowledgeBaseError(f"Invalid YAML front matter in guide '{path}': {exc}") from exc
 

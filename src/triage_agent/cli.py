@@ -14,6 +14,7 @@ from triage_agent.storage import list_tickets
 from triage_agent.triage import TriageOutcome, format_cli_escalation_path, triage_ticket
 
 DRY_RUN_BANNER = "DRY RUN - no model was called, nothing was saved"
+EXIT_COMMANDS: frozenset[str] = frozenset({"/quit", "exit", "quit", "q"})
 MAX_MENU_ATTEMPTS = 3
 STRONG_USAGE_WARNING_THRESHOLD = 10
 HISTORY_LIMIT = 10
@@ -86,7 +87,7 @@ def _print_help(output_fn: Callable[[str], None]) -> None:
     output_fn("  /help     Show this help message")
     output_fn("  /org      Switch organisation")
     output_fn("  /history  Show the 10 newest tickets for the current organisation")
-    output_fn("  /quit     Exit the chat")
+    output_fn("  /quit     Exit the chat (also: exit, quit, q)")
     output_fn("Type one support ticket per line to triage it.")
 
 
@@ -246,7 +247,7 @@ def main(
             continue
 
         lowered = line.lower()
-        if lowered == "/quit":
+        if lowered in EXIT_COMMANDS:
             output_fn("Goodbye.")
             return 0
         if lowered == "/help":

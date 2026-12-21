@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 MODEL_NAME_PLACEHOLDER = "REPLACE_WITH_MODEL_NAME_FROM_AI_STUDIO"
 SUPPORTED_ORGS: tuple[str, ...] = ("glory_school", "ags")
 DEFAULT_ORGS_DIR = Path(__file__).resolve().parents[2] / "orgs"
@@ -49,7 +51,7 @@ def _read_yaml_mapping(config_path: Path) -> dict[str, Any]:
     """Read a YAML file and ensure its top-level structure is a mapping."""
     try:
         raw_text = config_path.read_text(encoding="utf-8")
-        data = yaml.safe_load(raw_text)
+        data = yaml.load(raw_text, Loader=_YAML_LOADER)
     except yaml.YAMLError as exc:
         raise ConfigError(f"Invalid YAML in configuration file '{config_path}': {exc}") from exc
     except OSError as exc:

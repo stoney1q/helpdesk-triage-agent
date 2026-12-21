@@ -438,9 +438,10 @@ def test_missing_api_key_raises_without_leaking_key(
     """Creating GeminiClient without GEMINI_API_KEY raises a clean ConfigError."""
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setattr("triage_agent.llm_client.load_dotenv", lambda: False)
+    fake_clock = _FakeClock()
 
     with pytest.raises(ConfigError, match="GEMINI_API_KEY") as exc_info:
-        GeminiClient()
+        GeminiClient(clock=fake_clock.clock, sleep=fake_clock.sleep)
 
     assert "your-gemini-api-key" not in str(exc_info.value)
 

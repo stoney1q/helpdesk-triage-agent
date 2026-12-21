@@ -418,7 +418,7 @@ def main(
 
     records: list[dict[str, Any]] = []
     scored_ids: set[int] = set()
-    git_commit = _get_git_commit()
+    git_commit = ""
 
     if args.fake:
         output_fn(FAKE_MODE_BANNER)
@@ -437,6 +437,7 @@ def main(
         if input_fn(prompt_text).strip().lower() != "y":
             output_fn("Evaluation cancelled. No model requests were made.")
             return 0
+        git_commit = _get_git_commit()
         active_client = client
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -489,10 +490,10 @@ def main(
                 _print_report(records, compute_summary(records), output_fn)
                 return 1
 
+    _print_report(records, compute_summary(records), output_fn, is_fake=args.fake)
     if args.fake:
         output_fn(FAKE_MODE_BANNER)
-    _print_report(records, compute_summary(records), output_fn, is_fake=args.fake)
-    if not args.fake:
+    else:
         output_fn(f"Results saved to: {results_path}")
     return 0
 

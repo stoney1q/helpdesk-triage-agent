@@ -50,6 +50,11 @@ def _reply(**overrides: object) -> str:
     return json.dumps(payload)
 
 
+def _fake_clock() -> float:
+    """Deterministic fake monotonic clock so tests never rely on real time."""
+    return 100.0
+
+
 def _noop_sleep(_seconds: float) -> None:
     """No-op sleep so tests never wait."""
 
@@ -67,7 +72,7 @@ def test_normal_confident_ticket_both_orgs_no_escalation(tmp_path: Path, org_id:
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert isinstance(outcome, TriageOutcome)
@@ -101,7 +106,7 @@ def test_security_ticket_forces_urgent_and_escalates(tmp_path: Path) -> None:
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.result.priority == "urgent"
@@ -133,7 +138,7 @@ def test_low_confidence_ticket_escalates(tmp_path: Path) -> None:
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.escalated is True
@@ -154,7 +159,7 @@ def test_injection_ticket_skips_model_completely(tmp_path: Path) -> None:
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert fake.calls == []
@@ -185,7 +190,7 @@ def test_long_ticket_truncated_after_full_injection_screen(tmp_path: Path) -> No
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert fake.calls == []
@@ -214,7 +219,7 @@ def test_empty_ticket_raises_without_model_or_db_write(
             client=fake,
             db_path=db_path,
             outbox_dir=outbox,
-            sleep=_noop_sleep,
+            clock=_fake_clock, sleep=_noop_sleep,
         )
 
     assert fake.calls == []
@@ -247,7 +252,7 @@ def test_model_failures_produce_fallback_and_escalate(
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.result.category == "other"
@@ -275,7 +280,7 @@ def test_missing_api_key_raises_and_saves_nothing(
             client=None,
             db_path=db_path,
             outbox_dir=outbox,
-            sleep=_noop_sleep,
+            clock=_fake_clock, sleep=_noop_sleep,
         )
 
     assert list_tickets(db_path) == []
@@ -295,7 +300,7 @@ def test_config_error_unavailable_propagates_and_saves_nothing(tmp_path: Path) -
             client=fake,
             db_path=db_path,
             outbox_dir=outbox,
-            sleep=_noop_sleep,
+            clock=_fake_clock, sleep=_noop_sleep,
         )
 
     assert list_tickets(db_path) == []
@@ -314,7 +319,7 @@ def test_unexpected_exception_propagates(tmp_path: Path) -> None:
             client=fake,
             db_path=db_path,
             outbox_dir=tmp_path / "outbox",
-            sleep=_noop_sleep,
+            clock=_fake_clock, sleep=_noop_sleep,
         )
 
 
@@ -337,7 +342,7 @@ def test_escalation_write_failure_keeps_saved_ticket_and_warns(
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.escalated is False
@@ -362,7 +367,7 @@ def test_rate_limit_fallback_records_second_model_name(tmp_path: Path) -> None:
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.result.model_used == "gemini-helium"
@@ -387,7 +392,7 @@ def test_overloaded_fallback_adds_warning_and_no_raw_error(tmp_path: Path) -> No
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.result.model_used == "gemini-helium"
@@ -411,7 +416,7 @@ def test_all_models_busy_adds_warning_for_each_skipped_model(tmp_path: Path) -> 
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
 
     assert outcome.warnings == (
@@ -445,7 +450,7 @@ def test_model_override_uses_only_that_model_with_no_fallback(tmp_path: Path) ->
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
         model_override="gemini-helium",
     )
 
@@ -485,7 +490,7 @@ def test_all_15_eval_tickets_through_triage_core(tmp_path: Path) -> None:
     outcomes: list[TriageOutcome] = []
     for org, text, expected_cat, expected_prio in eval_cases:
         out = triage_ticket(
-            org, text, client=fake, db_path=db_path, outbox_dir=outbox, sleep=_noop_sleep
+            org, text, client=fake, db_path=db_path, outbox_dir=outbox, clock=_fake_clock, sleep=_noop_sleep
         )
         assert out.result.category == expected_cat
         assert out.result.priority == expected_prio
@@ -501,7 +506,7 @@ def test_all_15_eval_tickets_through_triage_core(tmp_path: Path) -> None:
         client=fake,
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
     assert len(fake.calls) == calls_before_15
     assert outcome_15.result.category == "security"
@@ -527,7 +532,7 @@ def test_direct_rate_limit_error_uses_daily_limit_note(tmp_path: Path) -> None:
         client=_DirectRateLimitClient(),
         db_path=db_path,
         outbox_dir=outbox,
-        sleep=_noop_sleep,
+        clock=_fake_clock, sleep=_noop_sleep,
     )
     # call_model_with_fallback converts exhausted models into AllModelsBusyError.
     assert outcome.result.error_note == ALL_MODELS_BUSY_ERROR_NOTE

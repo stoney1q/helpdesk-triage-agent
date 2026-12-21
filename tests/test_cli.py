@@ -321,3 +321,70 @@ def test_dry_run_creates_no_files_and_no_client(
     assert secret_ticket not in joined
     assert not db_path.exists()
     assert not outbox.exists()
+
+
+@pytest.mark.parametrize(
+    "exit_word",
+    ["exit", "EXIT", "  Exit  ", "quit", "QUIT", "  quit\t", "q", "Q", "  q  "],
+)
+def test_bare_exit_words_quit_cleanly(tmp_path: Path, exit_word: str) -> None:
+    """Bare exit, quit, and q (any case, surrounding spaces ignored) exit like /quit."""
+    outputs: list[str] = []
+    fake = FakeModelClient([_reply()])
+
+    code = main(
+        argv=["--org", "ags", "--db", str(tmp_path / "t.db"), "--outbox", str(tmp_path / "outbox")],
+        input_fn=_scripted_input([exit_word]),
+        output_fn=outputs.append,
+        client=fake,
+    )
+
+    assert code == 0
+    assert fake.calls == []
+    assert outputs[-1] == "Goodbye."
+
+
+def test_help_mentions_bare_exit_words() -> None:
+    """/help mentions /quit along with exit, quit, and q."""
+    outputs: list[str] = []
+
+    code = main(
+        argv=["--org", "glory_school"],
+        input_fn=_scripted_input(["/help", "q"]),
+        output_fn=outputs.append,
+        client=FakeModelClient([]),
+    )
+
+    joined = "\n".join(outputs)
+    assert code == 0
+    assert "/quit" in joined
+    assert "exit, quit, q" in joined
+
+
+def test_longer_ticket_containing_quit_is_still_treated_as_ticket(tmp_path: Path) -> None:
+    """A ticket containing the word 'quit' is triaged normally rather than exiting."""
+    ticket = "my laptop will not quit the app"
+    outputs: list[str] = []
+    fake = FakeModelClient([_reply(category="software", priority="low")])
+
+    code = main(
+        argv=[
+            "--org",
+            "ags",
+            "--db",
+            str(tmp_path / "t.db"),
+            "--outbox",
+            str(tmp_path / "outbox"),
+        ],
+        input_fn=_scripted_input([ticket, "quit"]),
+        output_fn=outputs.append,
+        client=fake,
+    )
+
+    joined = "\n".join(outputs)
+    assert code == 0
+    assert len(fake.calls) == 1
+    assert "Ticket ID: 1" in joined
+    assert "Category: software" in joined
+    assert ticket not in joined
+    assert outputs[-1] == "Goodbye."
