@@ -99,7 +99,7 @@ def test_org_flag_skips_menu_and_normal_ticket_never_echoes_text(
     assert "Confidence: high" in joined
     assert "Model used: gemini-3.8-flash" in joined
     assert "Escalated: no" in joined
-    assert "Session model calls: 1" in joined
+    assert "Session model requests - gemini-3.8-flash: 1" in joined
     assert secret_ticket not in joined
 
 
@@ -125,7 +125,7 @@ def test_escalated_security_ticket_shows_relative_draft_path(tmp_path: Path) -> 
     joined = "\n".join(outputs)
     assert code == 0
     assert "Priority: urgent" in joined
-    assert "Escalated: yes (draft: ticket-000001-glory_school.txt)" in joined
+    assert "Escalated: yes (draft: outbox/ticket-000001-glory_school.txt)" in joined
     assert "I clicked a suspicious email link." not in joined
 
 
@@ -147,7 +147,7 @@ def test_injection_ticket_prints_notice_and_makes_zero_model_calls(tmp_path: Pat
     assert fake.calls == []
     assert "flagged for IT and no model was used" in joined
     assert "Model used: none - no model was used" in joined
-    assert "Session model calls:" not in joined
+    assert "Session model requests" not in joined
     assert attack not in joined
 
 
@@ -225,8 +225,8 @@ def test_session_counter_and_stronger_warning_at_ten(tmp_path: Path) -> None:
 
     joined = "\n".join(outputs)
     assert code == 0
-    assert "Session model calls: 9" in joined
-    assert "WARNING: 10 ticket(s) sent to a model this session." in joined
+    assert "Session model requests - gemini-3.8-flash: 9" in joined
+    assert "WARNING: Session model requests - gemini-3.8-flash: 10" in joined
 
 
 def test_missing_api_key_shows_friendly_message_and_continues(
@@ -274,6 +274,7 @@ def test_skipped_model_warnings_displayed(tmp_path: Path) -> None:
     joined = "\n".join(outputs)
     assert code == 0
     assert "gemini-3.8-flash skipped: overloaded" in joined
+    assert "Session model requests - gemini-3.8-flash: 1, gemini-helium: 1" in joined
     assert "raw 503" not in joined
 
 

@@ -11,7 +11,7 @@ from triage_agent.knowledge_base import load_org_guides, match_guides
 from triage_agent.llm_client import ModelClient, ModelUnavailableError
 from triage_agent.rules import screen_ticket
 from triage_agent.storage import list_tickets
-from triage_agent.triage import TriageOutcome, format_escalation_path, triage_ticket
+from triage_agent.triage import TriageOutcome, format_cli_escalation_path, triage_ticket
 
 DRY_RUN_BANNER = "DRY RUN - no model was called, nothing was saved"
 MAX_MENU_ATTEMPTS = 3
@@ -167,7 +167,7 @@ def _print_outcome(outcome: TriageOutcome, output_fn: Callable[[str], None]) -> 
 
     output_fn(f"Model used: {model_label}")
     if outcome.escalated and outcome.escalation_file is not None:
-        rel_path = format_escalation_path(outcome.escalation_file)
+        rel_path = format_cli_escalation_path(outcome.escalation_file)
         output_fn(f"Escalated: yes (draft: {rel_path})")
     elif outcome.escalated:
         output_fn("Escalated: yes")
@@ -180,16 +180,17 @@ def _print_outcome(outcome: TriageOutcome, output_fn: Callable[[str], None]) -> 
             output_fn(f"  - {warning}")
 
 
-def _print_session_usage(count: int, output_fn: Callable[[str], None]) -> None:
-    """Print the session model-usage counter with a stronger warning from 10 onwards."""
-    if count >= STRONG_USAGE_WARNING_THRESHOLD:
+def _print_session_usage(model_counts: dict[str, int], output_fn: Callable[[str], None]) -> None:
+    """Print per-model request counts with a stronger warning at 10+ on any one model."""
+    summary = ", ".join(f"{name}: {count}" for name, count in model_counts.items())
+    if any(count >= STRONG_USAGE_WARNING_THRESHOLD for count in model_counts.values()):
         output_fn(
-            f"WARNING: {count} ticket(s) sent to a model this session. "
-            "The free tier allows about 20 requests per model per day."
+            f"WARNING: Session model requests - {summary} "
+            "(free tier allows about 20 requests per model per day)."
         )
     else:
         output_fn(
-            f"Session model calls: {count} "
+            f"Session model requests - {summary} "
             "(free tier allows about 20 requests per model per day)."
         )
 
@@ -231,7 +232,7 @@ def main(
         output_fn(DRY_RUN_BANNER)
     output_fn("Type a support ticket (one line), or /help for commands.")
 
-    model_calls_this_session = 0
+    model_counts: dict[str, int] = {}
 
     while True:
         try:
@@ -292,9 +293,10 @@ def main(
             continue
 
         _print_outcome(outcome, output_fn)
-        if not outcome.result.injection_detected:
-            model_calls_this_session += 1
-            _print_session_usage(model_calls_this_session, output_fn)
+        if outcome.model_attempts:
+            for attempt in outcome.model_attempts:
+                model_counts[attempt.model_name] = model_counts.get(attempt.model_name, 0) + 1
+            _print_session_usage(model_counts, output_fn)
 
 
 if __name__ == "__main__":

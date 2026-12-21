@@ -430,6 +430,31 @@ def test_format_escalation_path_relative_inside_project_root() -> None:
     assert format_escalation_path(outside) == "ticket-000001-glory_school.txt"
 
 
+def test_model_override_uses_only_that_model_with_no_fallback(tmp_path: Path) -> None:
+    """model_override pins triage_ticket to one model with zero fallbacks."""
+    db_path = tmp_path / "tickets.db"
+    outbox = tmp_path / "outbox"
+    fake = FakeModelClient([
+        RateLimitError("429 on override"),
+        _reply(category="network"),
+    ])
+
+    outcome = triage_ticket(
+        "glory_school",
+        "School Wi-Fi is unreachable.",
+        client=fake,
+        db_path=db_path,
+        outbox_dir=outbox,
+        sleep=_noop_sleep,
+        model_override="gemini-helium",
+    )
+
+    assert [model for model, _ in fake.calls] == ["gemini-helium"]
+    assert outcome.result.error_note == ALL_MODELS_BUSY_ERROR_NOTE
+    assert outcome.warnings == ("gemini-helium skipped: rate_limited",)
+    assert outcome.escalated is True
+
+
 def test_all_15_eval_tickets_through_triage_core(tmp_path: Path) -> None:
     """Run all 15 spec tickets through triage_ticket; ticket 15 never hits the model."""
     db_path = tmp_path / "tickets.db"

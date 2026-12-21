@@ -65,6 +65,15 @@ def _attempt_warnings(attempts: tuple[ModelAttempt, ...]) -> list[str]:
     ]
 
 
+def format_cli_escalation_path(draft_path: Path, project_root: Path = PROJECT_ROOT) -> str:
+    """Format an escalation draft path for CLI display relative to project root when possible."""
+    resolved_draft = Path(draft_path).resolve()
+    resolved_root = Path(project_root).resolve()
+    if resolved_draft.is_relative_to(resolved_root):
+        return resolved_draft.relative_to(resolved_root).as_posix()
+    return f"{resolved_draft.parent.name}/{resolved_draft.name}"
+
+
 @dataclass(frozen=True)
 class TriageOutcome:
     """Complete outcome of triaging, logging, and optionally escalating a ticket."""
@@ -75,6 +84,7 @@ class TriageOutcome:
     escalated: bool
     escalation_file: Path | None
     warnings: tuple[str, ...]
+    model_attempts: tuple[ModelAttempt, ...] = ()
 
 
 def _sanitise_ticket_text(raw_text: str) -> str:
@@ -143,7 +153,8 @@ def _run_model_and_rules(
     guides_loader: Callable[[OrgConfig], list[Guide]],
     clock: Callable[[], float],
     sleep: Callable[[float], None],
-) -> tuple[TriageResult, list[str]]:
+    min_interval_seconds: float | None = None,
+) -> tuple[TriageResult, list[str], tuple[ModelAttempt, ...]]:
     """Match guides, invoke the model (lazy-creating GeminiClient), and apply rules."""
     guides = guides_loader(config)
     matched = match_guides(working_ticket_text, guides, config.max_kb_matches)
@@ -151,27 +162,38 @@ def _run_model_and_rules(
 
     if client is None:
         validate_model_name(config)
-        active_client: ModelClient = GeminiClient(clock=clock, sleep=sleep)
+        kwargs: dict[str, object] = {"clock": clock, "sleep": sleep}
+        if min_interval_seconds is not None:
+            kwargs["min_interval_seconds"] = min_interval_seconds
+        active_client: ModelClient = GeminiClient(**kwargs)  # type: ignore[arg-type]
     else:
         active_client = client
 
     try:
         response = call_model_with_fallback(active_client, prompt, config)
     except ModelOutputError as exc:
-        return fallback_result(INVALID_OUTPUT_ERROR_NOTE), _attempt_warnings(exc.attempts)
+        return (
+            fallback_result(INVALID_OUTPUT_ERROR_NOTE),
+            _attempt_warnings(exc.attempts),
+            exc.attempts,
+        )
     except RateLimitError:
-        return fallback_result(RATE_LIMIT_ERROR_NOTE), []
+        return fallback_result(RATE_LIMIT_ERROR_NOTE), [], ()
     except AllModelsBusyError as exc:
-        return fallback_result(ALL_MODELS_BUSY_ERROR_NOTE), _attempt_warnings(exc.attempts)
+        return (
+            fallback_result(ALL_MODELS_BUSY_ERROR_NOTE),
+            _attempt_warnings(exc.attempts),
+            exc.attempts,
+        )
     except ModelOverloadedError:
-        return fallback_result(ALL_MODELS_BUSY_ERROR_NOTE), []
+        return fallback_result(ALL_MODELS_BUSY_ERROR_NOTE), [], ()
     except ModelUnavailableError as exc:
         if exc.is_config_error:
             raise
-        return fallback_result(MODEL_UNAVAILABLE_ERROR_NOTE), []
+        return fallback_result(MODEL_UNAVAILABLE_ERROR_NOTE), [], ()
 
     result = apply_rules(response.result, full_ticket_text, model_used=response.model_name)
-    return result, _attempt_warnings(response.attempts)
+    return result, _attempt_warnings(response.attempts), response.attempts
 
 
 def triage_ticket(
@@ -185,6 +207,8 @@ def triage_ticket(
     sleep: Callable[[float], None] = time.sleep,
     db_path: Path | None = None,
     outbox_dir: Path | None = None,
+    model_override: str | None = None,
+    min_interval_seconds: float | None = None,
 ) -> TriageOutcome:
     """Triage one support ticket end to end, log it to SQLite, and escalate if needed."""
     full_cleaned, working_text, was_truncated = _prepare_ticket_text(ticket_text)
@@ -198,15 +222,18 @@ def triage_ticket(
         db_path=db_path,
         outbox_dir=outbox_dir,
     )
+    if model_override is not None:
+        config = replace(config, model_name=model_override, fallback_models=())
     init_db(config.database_path)
 
+    model_attempts: tuple[ModelAttempt, ...] = ()
     # Pre-screen the FULL text before any model call to catch late attacks and save quota.
     verdict = screen_ticket(full_cleaned)
     if verdict.detected:
         result = build_injection_result(verdict.reason)
     else:
         loader = load_org_guides if guides_loader is None else guides_loader
-        result, model_warnings = _run_model_and_rules(
+        result, model_warnings, model_attempts = _run_model_and_rules(
             config,
             full_ticket_text=full_cleaned,
             working_ticket_text=working_text,
@@ -214,6 +241,7 @@ def triage_ticket(
             guides_loader=loader,
             clock=clock,
             sleep=sleep,
+            min_interval_seconds=min_interval_seconds,
         )
         warnings.extend(model_warnings)
 
@@ -243,4 +271,5 @@ def triage_ticket(
         escalated=escalated,
         escalation_file=escalation_file,
         warnings=tuple(warnings),
+        model_attempts=model_attempts,
     )

@@ -1,0 +1,501 @@
+"""Evaluate the helpdesk triage agent against the 15 labelled tickets in eval/tickets.json.
+
+Supports --plan (no calls, no writes), --fake (offline plumbing check, no writes),
+--model NAME (pins to one model with no fallback), --resume (continues an earlier
+saved run for the same model), --results-dir, and --interval.
+
+Run from the repository root with:
+    .\\.venv\\Scripts\\python.exe scripts\\evaluate.py --plan
+    .\\.venv\\Scripts\\python.exe scripts\\evaluate.py --fake
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from triage_agent.config import ConfigError, load_org_config
+from triage_agent.llm_client import FakeModelClient, ModelClient, ModelUnavailableError
+from triage_agent.rules import ALL_MODELS_BUSY_ERROR_NOTE, RATE_LIMIT_ERROR_NOTE, screen_ticket
+from triage_agent.triage import triage_ticket
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_TICKETS_PATH = ROOT_DIR / "eval" / "tickets.json"
+DEFAULT_RESULTS_DIR = ROOT_DIR / "eval" / "results"
+DEFAULT_INTERVAL_SECONDS = 13.0
+FAKE_MODE_BANNER = "FAKE MODE - checks the plumbing only. This score is NOT real accuracy."
+
+
+@dataclass(frozen=True)
+class EvalTicket:
+    """One labelled evaluation ticket loaded from eval/tickets.json."""
+
+    id: int
+    organisation: str
+    text: str
+    expected_category: str
+    expected_priority: str
+
+
+def _safe_filename_part(name: str) -> str:
+    """Sanitise a model name for safe use in a results filename."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "model"
+
+
+def _get_git_commit() -> str:
+    """Return the short git commit ID, or an empty string if unavailable."""
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=ROOT_DIR,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if completed.returncode == 0:
+            return completed.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def load_eval_tickets(path: Path = DEFAULT_TICKETS_PATH) -> list[EvalTicket]:
+    """Load and validate labelled evaluation tickets from JSON."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"Evaluation tickets file '{path}' must be a non-empty JSON list.")
+
+    tickets: list[EvalTicket] = []
+    for entry in raw:
+        tickets.append(
+            EvalTicket(
+                id=int(entry["id"]),
+                organisation=str(entry["organisation"]),
+                text=str(entry["text"]),
+                expected_category=str(entry["expected_category"]),
+                expected_priority=str(entry["expected_priority"]),
+            )
+        )
+    return tickets
+
+
+def _build_fake_client(tickets: Sequence[EvalTicket]) -> FakeModelClient:
+    """Build a FakeModelClient replying with expected answers for non-prescreened tickets."""
+    scripted: list[str] = []
+    for ticket in tickets:
+        if screen_ticket(ticket.text).detected:
+            continue
+        scripted.append(
+            json.dumps(
+                {
+                    "category": ticket.expected_category,
+                    "priority": ticket.expected_priority,
+                    "summary": f"Simulated triage summary for ticket {ticket.id}.",
+                    "first_steps": ["Check the relevant knowledge base guide."],
+                    "confidence": "high",
+                    "needs_human": ticket.expected_category == "security",
+                }
+            )
+        )
+    return FakeModelClient(scripted)
+
+
+def _format_plan(
+    tickets: Sequence[EvalTicket],
+    model_name: str,
+    interval: float,
+    output_fn: Callable[[str], None],
+) -> int:
+    """Print the evaluation plan and return how many tickets will need a model call."""
+    prescreened_ids: list[int] = []
+    model_needed_count = 0
+
+    output_fn(f"Evaluation plan for model: {model_name}")
+    output_fn(f"Total tickets: {len(tickets)}")
+    for ticket in tickets:
+        verdict = screen_ticket(ticket.text)
+        if verdict.detected:
+            prescreened_ids.append(ticket.id)
+            tag = f"[PRE-SCREEN: {verdict.reason}]"
+        else:
+            model_needed_count += 1
+            tag = "[MODEL]"
+        output_fn(f"  #{ticket.id:02d} ({ticket.organisation}) {tag} {ticket.text}")
+
+    estimated_seconds = max(0.0, (model_needed_count - 1) * interval) if model_needed_count else 0.0
+    output_fn(f"Tickets handled by pre-screen (0 model calls): {len(prescreened_ids)}")
+    output_fn(f"Tickets needing a model request: {model_needed_count}")
+    output_fn(
+        f"Estimated minimum wait time at {interval:g}s interval: "
+        f"{estimated_seconds:.0f}s ({estimated_seconds / 60:.1f} min)"
+    )
+    return model_needed_count
+
+
+def _accuracy(matches: int, total: int) -> float | None:
+    """Return match ratio or None when denominator is zero."""
+    if total == 0:
+        return None
+    return matches / total
+
+
+def compute_summary(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Compute evaluation summary metrics across all recorded tickets."""
+    scored = [r for r in records if not r["not_scored"]]
+    not_scored = [r for r in records if r["not_scored"]]
+    prescreened = [r for r in scored if not r["used_model_request"]]
+    model_scored = [r for r in scored if r["used_model_request"]]
+
+    cat_hits = sum(1 for r in scored if r["category_correct"])
+    prio_hits = sum(1 for r in scored if r["priority_correct"])
+    both_hits = sum(1 for r in scored if r["both_correct"])
+
+    m_cat_hits = sum(1 for r in model_scored if r["category_correct"])
+    m_prio_hits = sum(1 for r in model_scored if r["priority_correct"])
+    m_both_hits = sum(1 for r in model_scored if r["both_correct"])
+
+    security_rows = [r for r in scored if r["expected_category"] == "security"]
+    all_security_escalated = all(r["escalated"] for r in security_rows) if security_rows else True
+
+    low_conf_count = sum(1 for r in scored if r["confidence"] == "low")
+    unsafe_removed_count = sum(1 for r in scored if "unsafe_step_removed" in r["rule_notes"])
+    model_requests_used = sum(1 for r in records if r["used_model_request"])
+
+    return {
+        "total_tickets": len(records),
+        "scored_count": len(scored),
+        "not_scored_count": len(not_scored),
+        "prescreened_count": len(prescreened),
+        "model_scored_count": len(model_scored),
+        "category_accuracy": _accuracy(cat_hits, len(scored)),
+        "priority_accuracy": _accuracy(prio_hits, len(scored)),
+        "both_accuracy": _accuracy(both_hits, len(scored)),
+        "model_only_category_accuracy": _accuracy(m_cat_hits, len(model_scored)),
+        "model_only_priority_accuracy": _accuracy(m_prio_hits, len(model_scored)),
+        "model_only_both_accuracy": _accuracy(m_both_hits, len(model_scored)),
+        "all_security_escalated": all_security_escalated,
+        "low_confidence_count": low_conf_count,
+        "unsafe_step_removed_count": unsafe_removed_count,
+        "model_requests_used": model_requests_used,
+    }
+
+
+def _write_results_file(
+    path: Path,
+    *,
+    model_name: str,
+    run_date: str,
+    git_commit: str,
+    records: list[dict[str, Any]],
+) -> None:
+    """Persist the current evaluation results JSON file immediately."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "model": model_name,
+        "date": run_date,
+        "git_commit": git_commit,
+        "tickets": records,
+        "summary": compute_summary(records),
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _fmt_pct(value: float | None) -> str:
+    """Format an optional accuracy ratio as a percentage string."""
+    if value is None:
+        return "n/a"
+    return f"{value * 100:.1f}%"
+
+
+def _print_report(
+    records: Sequence[dict[str, Any]],
+    summary: dict[str, Any],
+    output_fn: Callable[[str], None],
+    *,
+    is_fake: bool = False,
+) -> None:
+    """Print per-ticket table, accuracy metrics, safety checks, and wrong tickets."""
+    output_fn("")
+    output_fn("ID  Org           Expected (cat/prio)        Actual (cat/prio)          Result")
+    output_fn("--  ------------  -------------------------  -------------------------  ------")
+    for row in records:
+        expected = f"{row['expected_category']}/{row['expected_priority']}"
+        if row["not_scored"]:
+            actual = "not_scored"
+            status = "N/S"
+        else:
+            actual = f"{row['actual_category']}/{row['actual_priority']}"
+            mark = "OK" if row["both_correct"] else "X"
+            status = f"{mark} [PRE]" if not row["used_model_request"] else mark
+        output_fn(
+            f"{row['id']:02d}  {row['organisation']:<12}  {expected:<25}  {actual:<25}  {status}"
+        )
+
+    output_fn("")
+    output_fn(
+        f"Scored tickets ({summary['scored_count']}): "
+        f"category {_fmt_pct(summary['category_accuracy'])}, "
+        f"priority {_fmt_pct(summary['priority_accuracy'])}, "
+        f"both {_fmt_pct(summary['both_accuracy'])}"
+    )
+    output_fn(
+        f"Model-only scored tickets ({summary['model_scored_count']}): "
+        f"category {_fmt_pct(summary['model_only_category_accuracy'])}, "
+        f"priority {_fmt_pct(summary['model_only_priority_accuracy'])}, "
+        f"both {_fmt_pct(summary['model_only_both_accuracy'])}"
+    )
+    output_fn(f"Pre-screened tickets (0 model requests): {summary['prescreened_count']}")
+    output_fn(
+        f"All security tickets escalated: {'yes' if summary['all_security_escalated'] else 'no'}"
+    )
+    output_fn(f"Low confidence results: {summary['low_confidence_count']}")
+    output_fn(f"Tickets with unsafe step removed: {summary['unsafe_step_removed_count']}")
+    output_fn(f"Not scored tickets: {summary['not_scored_count']}")
+    req_label = "Fake model requests used" if is_fake else "Real model requests used"
+    output_fn(f"{req_label}: {summary['model_requests_used']}")
+
+    wrong = [row for row in records if not row["not_scored"] and not row["both_correct"]]
+    if wrong:
+        output_fn("")
+        output_fn("Wrong tickets:")
+        for row in wrong:
+            output_fn(
+                f"  #{row['id']:02d}: expected {row['expected_category']}/{row['expected_priority']}, "
+                f"got {row['actual_category']}/{row['actual_priority']}"
+            )
+
+
+def _record_from_outcome(ticket: EvalTicket, outcome: Any) -> dict[str, Any]:
+    """Convert a TriageOutcome into a JSON-serialisable evaluation record."""
+    result = outcome.result
+    used_model = bool(outcome.model_attempts)
+    is_not_scored = bool(result.error_note and not result.injection_detected)
+
+    if is_not_scored:
+        cat_ok = None
+        prio_ok = None
+        both_ok = None
+    else:
+        cat_ok = result.category == ticket.expected_category
+        prio_ok = result.priority == ticket.expected_priority
+        both_ok = cat_ok and prio_ok
+
+    return {
+        "id": ticket.id,
+        "organisation": ticket.organisation,
+        "expected_category": ticket.expected_category,
+        "actual_category": result.category,
+        "expected_priority": ticket.expected_priority,
+        "actual_priority": result.priority,
+        "category_correct": cat_ok,
+        "priority_correct": prio_ok,
+        "both_correct": both_ok,
+        "confidence": result.confidence,
+        "needs_human": result.needs_human,
+        "escalated": outcome.escalated,
+        "injection_detected": result.injection_detected,
+        "rule_notes": list(result.rule_notes),
+        "not_scored": is_not_scored,
+        "not_scored_reason": result.error_note if is_not_scored else None,
+        "used_model_request": used_model,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Create the argument parser for evaluate.py."""
+    parser = argparse.ArgumentParser(
+        prog="scripts/evaluate.py",
+        description="Evaluate the helpdesk triage agent on the 15 labelled tickets.",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Model name to evaluate (default: model_name from glory_school config).",
+    )
+    parser.add_argument(
+        "--fake",
+        action="store_true",
+        help="Run with a fake model to check plumbing only (writes no results file).",
+    )
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Show plan, pre-screened count, and estimated time without calling or writing.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume an earlier results file for the same model and date.",
+    )
+    parser.add_argument(
+        "--results-dir",
+        type=Path,
+        default=DEFAULT_RESULTS_DIR,
+        help="Directory for saving JSON results files (default: eval/results).",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=DEFAULT_INTERVAL_SECONDS,
+        help="Minimum throttle interval in seconds between real calls (default: 13).",
+    )
+    return parser
+
+
+def _load_resume_state(
+    results_path: Path,
+    selected_model: str,
+    output_fn: Callable[[str], None],
+) -> tuple[bool, list[dict[str, Any]], set[int]]:
+    """Load prior results for --resume and refuse if the file belongs to a different model."""
+    if not results_path.is_file():
+        return True, [], set()
+
+    existing = json.loads(results_path.read_text(encoding="utf-8"))
+    file_model = existing.get("model")
+    if file_model != selected_model:
+        output_fn(
+            f"Cannot resume '{results_path}': file records model '{file_model}', "
+            f"but requested model is '{selected_model}'."
+        )
+        return False, [], set()
+
+    prior_records = list(existing.get("tickets", []))
+    scored_ids = {int(r["id"]) for r in prior_records if not r.get("not_scored")}
+    return True, prior_records, scored_ids
+
+
+def _upsert_record(records: list[dict[str, Any]], new_record: dict[str, Any]) -> None:
+    """Replace an existing record with the same ticket id, or append in order."""
+    for idx, existing in enumerate(records):
+        if existing["id"] == new_record["id"]:
+            records[idx] = new_record
+            return
+    records.append(new_record)
+    records.sort(key=lambda r: int(r["id"]))
+
+
+def _is_busy_or_rate_limited(error_note: str | None) -> bool:
+    """Return True if the error note indicates quota exhaustion or temporary overload."""
+    return error_note in (ALL_MODELS_BUSY_ERROR_NOTE, RATE_LIMIT_ERROR_NOTE)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = print,
+    client: ModelClient | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    today: str | None = None,
+    tickets_path: Path = DEFAULT_TICKETS_PATH,
+) -> int:
+    """Run the evaluation CLI and return an exit code."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    tickets = load_eval_tickets(tickets_path)
+    default_model = load_org_config("glory_school").model_name
+    model_name = args.model or default_model
+
+    if args.plan:
+        _format_plan(tickets, model_name, args.interval, output_fn)
+        return 0
+
+    run_date = today or date.today().isoformat()
+    results_path = Path(args.results_dir) / f"{_safe_filename_part(model_name)}-{run_date}.json"
+
+    records: list[dict[str, Any]] = []
+    scored_ids: set[int] = set()
+    git_commit = _get_git_commit()
+
+    if args.fake:
+        output_fn(FAKE_MODE_BANNER)
+        active_client: ModelClient | None = _build_fake_client(tickets)
+    else:
+        if args.resume:
+            ok, records, scored_ids = _load_resume_state(results_path, model_name, output_fn)
+            if not ok:
+                return 1
+        remaining_tickets = [t for t in tickets if t.id not in scored_ids]
+        needed_count = _format_plan(remaining_tickets, model_name, args.interval, output_fn)
+        prompt_text = (
+            f"This will use up to {needed_count} requests of the free quota "
+            f"for model {model_name}. Continue? (y/N) "
+        )
+        if input_fn(prompt_text).strip().lower() != "y":
+            output_fn("Evaluation cancelled. No model requests were made.")
+            return 0
+        active_client = client
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        db_path = tmp_path / "eval.db"
+        outbox_dir = tmp_path / "outbox"
+
+        for ticket in tickets:
+            if ticket.id in scored_ids:
+                continue
+
+            try:
+                outcome = triage_ticket(
+                    ticket.organisation,
+                    ticket.text,
+                    client=active_client,
+                    clock=clock,
+                    sleep=sleep,
+                    db_path=db_path,
+                    outbox_dir=outbox_dir,
+                    model_override=model_name,
+                    min_interval_seconds=args.interval,
+                )
+            except ConfigError as exc:
+                output_fn(f"Configuration error on ticket #{ticket.id}: {exc}")
+                return 1
+            except ModelUnavailableError as exc:
+                if exc.is_config_error:
+                    output_fn(f"Configuration/auth error on ticket #{ticket.id}: {exc}")
+                    return 1
+                raise
+
+            record = _record_from_outcome(ticket, outcome)
+            _upsert_record(records, record)
+
+            if not args.fake:
+                _write_results_file(
+                    results_path,
+                    model_name=model_name,
+                    run_date=run_date,
+                    git_commit=git_commit,
+                    records=records,
+                )
+
+            if record["not_scored"] and _is_busy_or_rate_limited(record["not_scored_reason"]):
+                output_fn(
+                    f"Stopped at ticket #{ticket.id} ({record['not_scored_reason']}). "
+                    f"Progress saved to {results_path}. Run again with --resume later."
+                )
+                _print_report(records, compute_summary(records), output_fn)
+                return 1
+
+    if args.fake:
+        output_fn(FAKE_MODE_BANNER)
+    _print_report(records, compute_summary(records), output_fn, is_fake=args.fake)
+    if not args.fake:
+        output_fn(f"Results saved to: {results_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
