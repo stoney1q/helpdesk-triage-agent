@@ -2,6 +2,10 @@
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
+
+# Agent skill symlinks
+.agents/
 
 # Virtual environments
 .venv/
