@@ -1,0 +1,392 @@
+"""Streamlit web interface for the helpdesk triage agent.
+
+Start from the repository root with:
+    .\\.venv\\Scripts\\python.exe -m streamlit run src/triage_agent/web.py
+"""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import streamlit as st
+
+from triage_agent.config import ConfigError, OrgConfig
+from triage_agent.llm_client import GeminiClient, ModelClient, ModelUnavailableError
+from triage_agent.web_logic import (
+    DEMO_MODE_BANNER,
+    DEMO_NO_MATCH_MESSAGE,
+    EMPTY_INPUT_MESSAGE,
+    HISTORY_LIMIT,
+    HISTORY_UNAVAILABLE_MESSAGE,
+    LIVE_ACK_LABEL,
+    LIVE_ACK_REQUIRED_MESSAGE,
+    LIVE_QUOTA_NOTICE,
+    LIVE_QUOTA_TEXT,
+    MAX_TICKET_LENGTH,
+    MODES,
+    MODE_DEMO,
+    MODE_DRY_RUN,
+    MODE_LIVE,
+    STRONG_USAGE_WARNING_THRESHOLD,
+    DemoCase,
+    DryRunSummary,
+    FormattedOutcome,
+    build_history_rows,
+    can_run_live,
+    format_outcome_for_display,
+    friendly_config_error_message,
+    get_demo_cases_for_org,
+    get_mode_description,
+    get_model_chain,
+    get_session_usage,
+    history_available_in_mode,
+    load_demo_cases,
+    load_org_configs,
+    run_demo_triage,
+    run_dry_run,
+    run_live_triage,
+    update_session_counts,
+)
+
+_CUSTOM_SAMPLE_OPTION = "-- Type your own ticket --"
+
+
+def _ensure_session_defaults() -> None:
+    """Initialise Streamlit session state keys safely."""
+    st.session_state.setdefault("demo_session_dir", None)
+    st.session_state.setdefault("live_client", None)
+    st.session_state.setdefault("live_quota_confirmed", False)
+    st.session_state.setdefault("model_counts", {})
+    st.session_state.setdefault("ticket_input", "")
+    st.session_state.setdefault("last_sample_selection", None)
+    st.session_state.setdefault("last_demo_result", None)
+    st.session_state.setdefault("last_demo_unmatched", False)
+    st.session_state.setdefault("last_dry_run_result", None)
+    st.session_state.setdefault("last_live_result", None)
+    st.session_state.setdefault("last_error_message", None)
+    st.session_state.setdefault("last_notice_message", None)
+
+
+def _get_demo_session_dir() -> Path:
+    """Return a per-session temporary directory outside real data/ and outbox/."""
+    existing = st.session_state.get("demo_session_dir")
+    if existing is None or not Path(existing).is_dir():
+        created = tempfile.mkdtemp(prefix="triage_demo_")
+        st.session_state["demo_session_dir"] = created
+        return Path(created)
+    return Path(existing)
+
+
+def _get_or_create_live_client() -> ModelClient:
+    """Lazily create and keep the real GeminiClient for the session so throttle persists."""
+    existing = st.session_state.get("live_client")
+    if existing is not None:
+        return existing  # type: ignore[return-value]
+    created = GeminiClient()
+    st.session_state["live_client"] = created
+    return created
+
+
+def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
+    """Render sidebar controls and return the selected OrgConfig and mode."""
+    st.sidebar.header("Settings")
+
+    display_names = [cfg.display_name for cfg in org_configs]
+    selected_display = st.sidebar.selectbox("Organisation", options=display_names)
+    selected_org = next(cfg for cfg in org_configs if cfg.display_name == selected_display)
+
+    selected_mode = st.sidebar.radio(
+        "Mode",
+        options=list(MODES),
+        index=0,
+    )
+    st.sidebar.text(get_mode_description(selected_mode))
+
+    if selected_mode == MODE_LIVE:
+        st.sidebar.subheader("Model chain")
+        for idx, model_name in enumerate(get_model_chain(selected_org), start=1):
+            st.sidebar.text(f"{idx}. {model_name}")
+
+        st.sidebar.subheader("Session requests")
+        usage = get_session_usage(
+            st.session_state["model_counts"],
+            warning_threshold=STRONG_USAGE_WARNING_THRESHOLD,
+        )
+        if usage.has_warning:
+            st.sidebar.warning(
+                f"WARNING: At least one model has reached {STRONG_USAGE_WARNING_THRESHOLD} "
+                f"or more requests in this session ({LIVE_QUOTA_TEXT})."
+            )
+        st.sidebar.text(usage.summary_text)
+
+    return selected_org, selected_mode
+
+
+def _render_outcome_card(formatted: FormattedOutcome) -> None:
+    """Render a FormattedOutcome using plain text/code only (never HTML or markdown)."""
+    if formatted.status_banner_text is not None:
+        if formatted.status_banner_kind == "error":
+            st.error(formatted.status_banner_text)
+        else:
+            st.warning(formatted.status_banner_text)
+
+    if formatted.injection_notice is not None:
+        st.error(formatted.injection_notice)
+
+    col_cat, col_prio, col_conf, col_esc = st.columns(4)
+    col_cat.metric("Category", formatted.category_label)
+    col_prio.metric("Priority", formatted.priority)
+    col_conf.metric("Confidence", formatted.confidence)
+    col_esc.metric("Escalated", formatted.escalation_label)
+
+    st.subheader("Summary")
+    st.text(formatted.summary)
+
+    st.subheader("First steps")
+    if formatted.first_steps:
+        for index, step in enumerate(formatted.first_steps, start=1):
+            st.text(f"{index}. {step}")
+    else:
+        st.text("none")
+
+    st.subheader("Model used")
+    st.text(formatted.model_used_label)
+
+    if formatted.warnings:
+        st.subheader("Warnings")
+        for warning in formatted.warnings:
+            st.text(f"- {warning}")
+
+    if formatted.escalated and formatted.escalation_rel_path is not None:
+        with st.expander("Escalation draft preview", expanded=False):
+            st.text(f"Draft file: {formatted.escalation_rel_path}")
+            if formatted.draft_text is not None:
+                st.code(formatted.draft_text, language=None)
+            else:
+                st.text("Draft file could not be read.")
+
+
+def _render_dry_run_card(summary: DryRunSummary) -> None:
+    """Render dry-run results with plain text only."""
+    st.info(summary.banner)
+    if summary.injection_detected:
+        pattern = summary.injection_reason or "unknown"
+        st.error("INJECTION CHECK: FLAGGED (no model would be called).")
+        st.text(f"Matched pattern: {pattern}")
+    else:
+        st.text("Injection check: clear")
+
+    st.subheader("Matched knowledge base guides")
+    if not summary.matched_titles:
+        st.text("none")
+        return
+    for title, category in zip(summary.matched_titles, summary.matched_categories):
+        st.text(f"- {title} ({category})")
+
+
+def _handle_demo_sample_selector(org_id: str, demo_cases: list[DemoCase]) -> None:
+    """Show the sample selector in Demo mode and populate the text area on selection change."""
+    org_cases = get_demo_cases_for_org(demo_cases, org_id)
+    option_labels = [_CUSTOM_SAMPLE_OPTION, *(case.label for case in org_cases)]
+    case_by_label = {case.label: case for case in org_cases}
+
+    choice = st.selectbox(
+        "Sample ticket (Demo mode)",
+        options=option_labels,
+        key=f"demo_sample_choice_{org_id}",
+    )
+    selection_key = (org_id, choice)
+    if st.session_state["last_sample_selection"] != selection_key:
+        st.session_state["last_sample_selection"] = selection_key
+        if choice == _CUSTOM_SAMPLE_OPTION:
+            st.session_state["ticket_input"] = ""
+        else:
+            st.session_state["ticket_input"] = case_by_label[choice].text
+
+
+def _handle_submission(
+    selected_org: OrgConfig,
+    selected_mode: str,
+    raw_text: str,
+    demo_cases: list[DemoCase],
+    live_acknowledged: bool,
+) -> None:
+    """Process one form submission according to the active mode."""
+    st.session_state["last_error_message"] = None
+    st.session_state["last_notice_message"] = None
+
+    cleaned = raw_text.strip()
+    if not cleaned:
+        st.session_state["last_notice_message"] = EMPTY_INPUT_MESSAGE
+        return
+
+    if selected_mode == MODE_DEMO:
+        st.session_state["last_demo_unmatched"] = False
+        session_dir = _get_demo_session_dir()
+        outcome = run_demo_triage(
+            selected_org.org_id,
+            cleaned,
+            demo_cases,
+            session_dir=session_dir,
+        )
+        if outcome is None:
+            st.session_state["last_demo_result"] = None
+            st.session_state["last_demo_unmatched"] = True
+        else:
+            st.session_state["last_demo_result"] = format_outcome_for_display(outcome)
+        return
+
+    if selected_mode == MODE_DRY_RUN:
+        st.session_state["last_dry_run_result"] = run_dry_run(selected_org, cleaned)
+        return
+
+    if not can_run_live(live_acknowledged):
+        st.session_state["last_notice_message"] = LIVE_ACK_REQUIRED_MESSAGE
+        return
+
+    try:
+        client = _get_or_create_live_client()
+        outcome = run_live_triage(selected_org.org_id, cleaned, client=client)
+    except ConfigError:
+        st.session_state["last_error_message"] = friendly_config_error_message(selected_org)
+        return
+    except ModelUnavailableError as exc:
+        if exc.is_config_error:
+            st.session_state["last_error_message"] = friendly_config_error_message(selected_org)
+            return
+        raise
+    except ValueError as exc:
+        st.session_state["last_error_message"] = f"Invalid ticket: {exc}"
+        return
+
+    st.session_state["live_quota_confirmed"] = True
+    st.session_state["last_live_result"] = format_outcome_for_display(outcome)
+    if outcome.model_attempts:
+        st.session_state["model_counts"] = update_session_counts(
+            st.session_state["model_counts"],
+            outcome.model_attempts,
+        )
+
+
+def _render_triage_tab(
+    selected_org: OrgConfig,
+    selected_mode: str,
+    demo_cases: list[DemoCase],
+) -> None:
+    """Render the Triage tab form and mode-specific results."""
+    live_acknowledged = bool(st.session_state["live_quota_confirmed"])
+
+    if selected_mode == MODE_DEMO:
+        st.info(DEMO_MODE_BANNER)
+        _handle_demo_sample_selector(selected_org.org_id, demo_cases)
+    elif selected_mode == MODE_DRY_RUN:
+        st.info(get_mode_description(MODE_DRY_RUN))
+    elif not live_acknowledged:
+        st.warning(LIVE_QUOTA_NOTICE)
+        live_acknowledged = st.checkbox(LIVE_ACK_LABEL, key="live_quota_checkbox")
+
+    with st.form("triage_form"):
+        ticket_text = st.text_area(
+            "Support ticket",
+            max_chars=MAX_TICKET_LENGTH,
+            height=130,
+            key="ticket_input",
+            placeholder="Describe the IT issue here...",
+        )
+        submitted = st.form_submit_button("Triage")
+
+    if submitted:
+        _handle_submission(
+            selected_org,
+            selected_mode,
+            ticket_text,
+            demo_cases,
+            live_acknowledged,
+        )
+
+    if st.session_state["last_notice_message"]:
+        st.info(st.session_state["last_notice_message"])
+    if st.session_state["last_error_message"]:
+        st.error(st.session_state["last_error_message"])
+
+    if selected_mode == MODE_DEMO:
+        if st.session_state["last_demo_unmatched"]:
+            st.warning(DEMO_MODE_BANNER)
+            st.text(DEMO_NO_MATCH_MESSAGE)
+        elif st.session_state["last_demo_result"] is not None:
+            st.warning(DEMO_MODE_BANNER)
+            _render_outcome_card(st.session_state["last_demo_result"])
+    elif selected_mode == MODE_DRY_RUN:
+        if st.session_state["last_dry_run_result"] is not None:
+            _render_dry_run_card(st.session_state["last_dry_run_result"])
+    elif st.session_state["last_live_result"] is not None:
+        _render_outcome_card(st.session_state["last_live_result"])
+
+
+def _render_history_tab(selected_org: OrgConfig, selected_mode: str) -> None:
+    """Render the History tab (Live mode only)."""
+    if not history_available_in_mode(selected_mode):
+        st.info(HISTORY_UNAVAILABLE_MESSAGE)
+        return
+
+    rows = build_history_rows(
+        selected_org.database_path,
+        selected_org.org_id,
+        limit=HISTORY_LIMIT,
+    )
+    if not rows:
+        st.text(f"No history yet for {selected_org.display_name}.")
+        return
+
+    st.text(f"Newest {HISTORY_LIMIT} tickets for {selected_org.display_name}:")
+    st.dataframe(rows, hide_index=True, use_container_width=True)
+
+
+def _render_about_tab() -> None:
+    """Render the About tab with project summary, safety rules, and quota notes."""
+    st.subheader("About this project")
+    st.text(
+        "The Helpdesk Triage Agent classifies fictional IT support tickets for "
+        "Glory School Complex and the Association of Ghana Startups (AGS), "
+        "matches relevant local knowledge base guides, applies deterministic safety "
+        "rules, logs tickets to SQLite, and writes local escalation drafts."
+    )
+
+    st.subheader("Safety rules")
+    st.text("- Security tickets always escalate and are forced to urgent priority.")
+    st.text("- Low-confidence results always escalate for human IT review.")
+    st.text("- Ticket text is treated strictly as untrusted data (pre-screened and delimited).")
+    st.text("- Nothing is ever emailed; escalation drafts are plain text files in outbox/.")
+    st.text("- API keys are read only from GEMINI_API_KEY and are never shown or logged.")
+
+    st.subheader("Free tier limits")
+    st.text(
+        f"When using Live mode, Google Gemini's {LIVE_QUOTA_TEXT}. "
+        f"The sidebar counts requests per model for this session and displays "
+        f"a warning once any model reaches {STRONG_USAGE_WARNING_THRESHOLD}."
+    )
+
+
+def main() -> None:
+    """Entry point for rendering the Streamlit helpdesk triage page."""
+    st.set_page_config(page_title="Helpdesk Triage Agent", layout="wide")
+    _ensure_session_defaults()
+
+    org_configs = load_org_configs()
+    demo_cases = load_demo_cases()
+
+    st.title("Helpdesk Triage Agent")
+    selected_org, selected_mode = _render_sidebar(org_configs)
+
+    tab_triage, tab_history, tab_about = st.tabs(["Triage", "History", "About"])
+    with tab_triage:
+        _render_triage_tab(selected_org, selected_mode, demo_cases)
+    with tab_history:
+        _render_history_tab(selected_org, selected_mode)
+    with tab_about:
+        _render_about_tab()
+
+
+if __name__ == "__main__":
+    main()

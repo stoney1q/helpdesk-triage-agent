@@ -7,6 +7,17 @@ name = "helpdesk-triage-agent"
 version = "0.1.0"
 description = "AI helpdesk triage agent for Glory School Complex and AGS (fictional demo)"
 requires-python = ">=3.11"
+dependencies = [
+    "google-genai",
+    "PyYAML",
+    "python-dotenv",
+    "streamlit",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

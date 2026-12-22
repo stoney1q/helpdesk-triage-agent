@@ -35,7 +35,8 @@ flowchart LR
 | `storage` | Create the SQLite `tickets` table and save results. |
 | `escalation` | Build and save the draft email text file. |
 | `cli` | Command-line chat: pick org, type tickets, see results. |
-| `web` | Streamlit page reusing `triage`. |
+| `web_logic` | Non-UI logic for the Streamlit page (formatting, history rows, demo matching, session counting, mode handling). |
+| `web` | Streamlit page reusing `triage`, `web_logic`, `rules`, `knowledge_base`, `storage`, and `escalation`. |
 | `evaluate` | Run the 15 labelled tickets; print category and priority accuracy (supports `--fake` plumbing check mode). |
 
 ## 3. Organisation settings (proposed fields)
@@ -196,7 +197,16 @@ helpdesk-triage-agent/
 └── .env.example
 ```
 
-## 10. Tech choices
+## 10. Web page (`src/triage_agent/web.py` and `web_logic.py`)
+
+- **Separation of concerns**: all non-drawing logic (outcome formatting, history row building, demo case loading/matching, session request counting, and mode handling) lives in `src/triage_agent/web_logic.py` as plain functions tested without Streamlit. `src/triage_agent/web.py` only draws widgets and delegates to `web_logic`.
+- **Modes**:
+  - **Demo** (default): replays 8 scripted sample tickets from `demo/demo_cases.json` (4 per organisation) through the real `triage_ticket()` using `FakeModelClient` in a session-scoped temporary database and outbox folder. Never touches `data/` or `outbox/`.
+  - **Dry run**: runs only `screen_ticket()` and knowledge base matching with no model call, no database, and no outbox.
+  - **Live**: lazily creates and caches `GeminiClient` in session state so throttling persists, requires ticking a one-time free-tier quota acknowledgement before the first request, tracks per-model session request counts (warning at 10+), and uses the real `data/tickets.db` and `outbox/`.
+- **Safe rendering**: ticket text, model output, and draft previews are rendered strictly with plain-text widgets (`st.text`, `st.code`) — never HTML or markdown and never `unsafe_allow_html`. API keys and environment values are never displayed or logged.
+
+## 11. Tech choices
 
 - Python 3.11+ (local machine has 3.14), virtual env in `.venv/`.
 - `google-genai` SDK for Gemini, `PyYAML` for settings, `pytest` for tests,

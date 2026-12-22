@@ -16,7 +16,7 @@ approval, then commit to git before the next one.
 | 8 | Triage core: connect all modules into one function | Unit tests pass with fake model | Done |
 | 9 | CLI chat: pick org, type tickets, see results | Manual run + tests | Done |
 | 10 | Evaluation script + 15 labelled tickets | Prints category and priority accuracy | Done |
-| 11 | Streamlit page reusing triage core | Page runs locally | Pending |
+| 11 | Streamlit page reusing triage core | Page runs locally | Done |
 | 12 | README: setup, design, eval results, known limits, security note | Reviewed | Pending |
 
 ## Working rules

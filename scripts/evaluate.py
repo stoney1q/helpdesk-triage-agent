@@ -25,7 +25,7 @@ from typing import Any
 
 from triage_agent.config import ConfigError, load_org_config
 from triage_agent.llm_client import FakeModelClient, ModelClient, ModelUnavailableError
-from triage_agent.rules import ALL_MODELS_BUSY_ERROR_NOTE, RATE_LIMIT_ERROR_NOTE, screen_ticket
+from triage_agent.rules import screen_ticket
 from triage_agent.triage import triage_ticket
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -264,7 +264,7 @@ def _print_report(
     req_label = "Fake model requests used" if is_fake else "Real model requests used"
     output_fn(f"{req_label}: {summary['model_requests_used']}")
 
-    wrong = [row for row in records if not row["not_scored"] and not row["both_correct"]]
+    wrong = [row for row in records if not row.get("not_scored") and not row.get("both_correct")]
     if wrong:
         output_fn("")
         output_fn("Wrong tickets:")
@@ -274,21 +274,62 @@ def _print_report(
                 f"got {row['actual_category']}/{row['actual_priority']}"
             )
 
+    not_scored_rows = [row for row in records if row.get("not_scored")]
+    if not_scored_rows:
+        output_fn("")
+        output_fn("Not scored tickets:")
+        for row in not_scored_rows:
+            output_fn(f"  #{row['id']:02d}: {row.get('not_scored_reason') or 'unavailable'}")
+
+
+_DATE_SUFFIX_PATTERN = re.compile(r"-(\d{4}-\d{2}-\d{2})\.json$")
+_STOP_NOT_SCORED_REASONS: frozenset[str] = frozenset(
+    {"rate_limited", "overloaded", "rate_limited_and_overloaded"}
+)
+
+
+def _classify_not_scored_reason(attempts: Sequence[Any]) -> str:
+    """Derive a concise not-scored reason strictly from model attempt outcomes."""
+    outcomes = {getattr(attempt, "outcome", "") for attempt in attempts}
+    has_rate_limit = "rate_limited" in outcomes
+    has_overload = "overloaded" in outcomes
+    if has_rate_limit and has_overload:
+        return "rate_limited_and_overloaded"
+    if has_rate_limit:
+        return "rate_limited"
+    if has_overload:
+        return "overloaded"
+    if "invalid_output" in outcomes:
+        return "invalid_output"
+    return "unavailable"
+
+
+def _format_attempt_outcomes(attempts: Sequence[Any]) -> str:
+    """Format per-model attempt outcomes as 'model: outcome' pairs."""
+    return ", ".join(
+        f"{attempt.model_name}: {attempt.outcome}"
+        for attempt in attempts
+        if getattr(attempt, "model_name", None) and getattr(attempt, "outcome", None)
+    )
+
 
 def _record_from_outcome(ticket: EvalTicket, outcome: Any) -> dict[str, Any]:
     """Convert a TriageOutcome into a JSON-serialisable evaluation record."""
     result = outcome.result
-    used_model = bool(outcome.model_attempts)
+    attempts = tuple(getattr(outcome, "model_attempts", ()))
+    used_model = bool(attempts)
     is_not_scored = bool(result.error_note and not result.injection_detected)
 
     if is_not_scored:
         cat_ok = None
         prio_ok = None
         both_ok = None
+        not_scored_reason: str | None = _classify_not_scored_reason(attempts)
     else:
         cat_ok = result.category == ticket.expected_category
         prio_ok = result.priority == ticket.expected_priority
         both_ok = cat_ok and prio_ok
+        not_scored_reason = None
 
     return {
         "id": ticket.id,
@@ -300,13 +341,15 @@ def _record_from_outcome(ticket: EvalTicket, outcome: Any) -> dict[str, Any]:
         "category_correct": cat_ok,
         "priority_correct": prio_ok,
         "both_correct": both_ok,
+        "summary": result.summary,
+        "first_steps": list(result.first_steps),
         "confidence": result.confidence,
         "needs_human": result.needs_human,
         "escalated": outcome.escalated,
         "injection_detected": result.injection_detected,
         "rule_notes": list(result.rule_notes),
         "not_scored": is_not_scored,
-        "not_scored_reason": result.error_note if is_not_scored else None,
+        "not_scored_reason": not_scored_reason,
         "used_model_request": used_model,
     }
 
@@ -335,7 +378,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Resume an earlier results file for the same model and date.",
+        help="Resume the newest saved results file for the same model (across any date).",
     )
     parser.add_argument(
         "--results-dir",
@@ -352,15 +395,33 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _find_newest_resume_file(results_dir: Path, selected_model: str) -> Path | None:
+    """Return the newest results JSON file for selected_model across any date, or None."""
+    if not results_dir.is_dir():
+        return None
+    prefix = f"{_safe_filename_part(selected_model)}-"
+    candidates = [
+        path
+        for path in results_dir.glob("*.json")
+        if path.is_file() and path.name.startswith(prefix)
+    ]
+    if not candidates:
+        return None
+
+    def _sort_key(path: Path) -> tuple[str, float, str]:
+        match = _DATE_SUFFIX_PATTERN.search(path.name)
+        file_date = match.group(1) if match else ""
+        return (file_date, path.stat().st_mtime, path.name)
+
+    return max(candidates, key=_sort_key)
+
+
 def _load_resume_state(
     results_path: Path,
     selected_model: str,
     output_fn: Callable[[str], None],
-) -> tuple[bool, list[dict[str, Any]], set[int]]:
+) -> tuple[bool, list[dict[str, Any]], set[int], str]:
     """Load prior results for --resume and refuse if the file belongs to a different model."""
-    if not results_path.is_file():
-        return True, [], set()
-
     existing = json.loads(results_path.read_text(encoding="utf-8"))
     file_model = existing.get("model")
     if file_model != selected_model:
@@ -368,11 +429,15 @@ def _load_resume_state(
             f"Cannot resume '{results_path}': file records model '{file_model}', "
             f"but requested model is '{selected_model}'."
         )
-        return False, [], set()
+        return False, [], set(), ""
 
-    prior_records = list(existing.get("tickets", []))
+    prior_records: list[dict[str, Any]] = []
+    for entry in existing.get("tickets", []):
+        if isinstance(entry, dict):
+            prior_records.append(dict(entry))
     scored_ids = {int(r["id"]) for r in prior_records if not r.get("not_scored")}
-    return True, prior_records, scored_ids
+    saved_date = str(existing.get("date") or "")
+    return True, prior_records, scored_ids, saved_date
 
 
 def _upsert_record(records: list[dict[str, Any]], new_record: dict[str, Any]) -> None:
@@ -385,9 +450,9 @@ def _upsert_record(records: list[dict[str, Any]], new_record: dict[str, Any]) ->
     records.sort(key=lambda r: int(r["id"]))
 
 
-def _is_busy_or_rate_limited(error_note: str | None) -> bool:
-    """Return True if the error note indicates quota exhaustion or temporary overload."""
-    return error_note in (ALL_MODELS_BUSY_ERROR_NOTE, RATE_LIMIT_ERROR_NOTE)
+def _is_busy_or_rate_limited(reason: str | None) -> bool:
+    """Return True if the not-scored reason indicates quota exhaustion or temporary overload."""
+    return reason in _STOP_NOT_SCORED_REASONS
 
 
 def main(
@@ -425,9 +490,22 @@ def main(
         active_client: ModelClient | None = _build_fake_client(tickets)
     else:
         if args.resume:
-            ok, records, scored_ids = _load_resume_state(results_path, model_name, output_fn)
+            found_path = _find_newest_resume_file(Path(args.results_dir), model_name)
+            if found_path is None:
+                output_fn(
+                    f"No saved results file found for model '{model_name}' "
+                    f"in '{args.results_dir}'."
+                )
+                return 1
+            results_path = found_path
+            ok, records, scored_ids, saved_date = _load_resume_state(
+                results_path, model_name, output_fn
+            )
             if not ok:
                 return 1
+            if saved_date:
+                run_date = saved_date
+            output_fn(f"Resuming results file: {results_path}")
         remaining_tickets = [t for t in tickets if t.id not in scored_ids]
         needed_count = _format_plan(remaining_tickets, model_name, args.interval, output_fn)
         prompt_text = (
@@ -483,8 +561,14 @@ def main(
                 )
 
             if record["not_scored"] and _is_busy_or_rate_limited(record["not_scored_reason"]):
+                attempts_summary = _format_attempt_outcomes(outcome.model_attempts)
+                detail = (
+                    f"{record['not_scored_reason']}; {attempts_summary}"
+                    if attempts_summary
+                    else record["not_scored_reason"]
+                )
                 output_fn(
-                    f"Stopped at ticket #{ticket.id} ({record['not_scored_reason']}). "
+                    f"Stopped at ticket #{ticket.id} ({detail}). "
                     f"Progress saved to {results_path}. Run again with --resume later."
                 )
                 _print_report(records, compute_summary(records), output_fn)

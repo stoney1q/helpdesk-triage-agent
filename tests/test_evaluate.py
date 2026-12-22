@@ -15,7 +15,12 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import evaluate  # noqa: E402
 from triage_agent.config import ConfigError  # noqa: E402
-from triage_agent.llm_client import FakeModelClient, ModelOverloadedError, RateLimitError  # noqa: E402
+from triage_agent.llm_client import (  # noqa: E402
+    FakeModelClient,
+    ModelAttempt,
+    ModelOverloadedError,
+    RateLimitError,
+)
 
 
 def _make_reply(category: str, priority: str, *, confidence: str = "high", steps: list[str] | None = None) -> str:
@@ -205,8 +210,10 @@ def test_rate_limit_stops_saves_progress_and_resume_continues(tmp_path: Path) ->
     saved_1 = json.loads(results_path.read_text(encoding="utf-8"))
     assert len(saved_1["tickets"]) == 3
     assert saved_1["tickets"][2]["not_scored"] is True
+    assert saved_1["tickets"][2]["not_scored_reason"] == "rate_limited"
     assert saved_1["summary"]["not_scored_count"] == 1
     assert "--resume" in "\n".join(outputs_1)
+    assert "gemini-helium: rate_limited" in "\n".join(outputs_1)
 
     # Resume with remaining 12 non-prescreened tickets (ids 3..14).
     resume_replies = [
@@ -351,7 +358,8 @@ def test_not_scored_invalid_output_not_counted_as_wrong(tmp_path: Path) -> None:
     assert saved["summary"]["scored_count"] == 14
     assert saved["summary"]["both_accuracy"] == pytest.approx(1.0)
     assert saved["tickets"][0]["not_scored"] is True
-    assert "invalid output twice" in saved["tickets"][0]["not_scored_reason"].lower()
+    assert saved["tickets"][0]["not_scored_reason"] == "invalid_output"
+    assert "#01: invalid_output" in "\n".join(outputs)
 
 
 def test_overload_stops_and_saves_like_rate_limit(tmp_path: Path) -> None:
@@ -369,6 +377,161 @@ def test_overload_stops_and_saves_like_rate_limit(tmp_path: Path) -> None:
         sleep=_noop_sleep,
     )
 
+    joined = "\n".join(outputs)
     assert code == 1
-    assert "--resume" in "\n".join(outputs)
-    assert (results_dir / "gemini-3.8-flash-2026-12-21.json").is_file()
+    assert "--resume" in joined
+    assert "gemini-3.8-flash: overloaded" in joined
+    saved = json.loads((results_dir / "gemini-3.8-flash-2026-12-21.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["not_scored_reason"] == "overloaded"
+
+
+@pytest.mark.parametrize(
+    ("attempts", "expected_reason"),
+    [
+        ((ModelAttempt("gemini-4-hydrogen", "rate_limited"),), "rate_limited"),
+        ((ModelAttempt("gemini-4-hydrogen", "overloaded"),), "overloaded"),
+        (
+            (
+                ModelAttempt("gemini-4-hydrogen", "rate_limited"),
+                ModelAttempt("gemini-3.8-flash", "overloaded"),
+            ),
+            "rate_limited_and_overloaded",
+        ),
+        ((ModelAttempt("gemini-4-hydrogen", "invalid_output"),), "invalid_output"),
+        ((), "unavailable"),
+    ],
+)
+def test_classify_not_scored_reason_from_attempts(
+    attempts: tuple[ModelAttempt, ...], expected_reason: str
+) -> None:
+    """Fix A: not-scored reasons are derived solely from attempts list outcomes."""
+    assert evaluate._classify_not_scored_reason(attempts) == expected_reason
+
+
+def test_resume_finds_newest_file_across_dates_without_creating_new_file(tmp_path: Path) -> None:
+    """Fix B: --resume picks the newest dated file for the model and keeps writing to it."""
+    tickets = _eval_tickets()
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True)
+
+    older = results_dir / "gemini-helium-2026-12-19.json"
+    newer = results_dir / "gemini-helium-2026-12-20.json"
+    # Older file has only ticket 1; newer file has tickets 1 and 2 (without summary/first_steps for Fix C).
+    def _old_record(t: evaluate.EvalTicket) -> dict[str, object]:
+        return {
+            "id": t.id,
+            "organisation": t.organisation,
+            "expected_category": t.expected_category,
+            "actual_category": t.expected_category,
+            "expected_priority": t.expected_priority,
+            "actual_priority": t.expected_priority,
+            "category_correct": True,
+            "priority_correct": True,
+            "both_correct": True,
+            "confidence": "high",
+            "needs_human": False,
+            "escalated": False,
+            "injection_detected": False,
+            "rule_notes": [],
+            "not_scored": False,
+            "not_scored_reason": None,
+            "used_model_request": True,
+        }
+
+    older.write_text(
+        json.dumps({"model": "gemini-helium", "date": "2026-12-19", "tickets": [_old_record(tickets[0])], "summary": {}}),
+        encoding="utf-8",
+    )
+    newer.write_text(
+        json.dumps(
+            {
+                "model": "gemini-helium",
+                "date": "2026-12-20",
+                "tickets": [_old_record(tickets[0]), _old_record(tickets[1])],
+                "summary": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    resume_replies = [
+        _make_reply(t.expected_category, t.expected_priority)
+        for t in tickets
+        if 3 <= t.id <= 14
+    ]
+    fake = FakeModelClient(resume_replies)
+    outputs: list[str] = []
+
+    code = evaluate.main(
+        argv=["--model", "gemini-helium", "--resume", "--results-dir", str(results_dir)],
+        input_fn=lambda _prompt: "y",
+        output_fn=outputs.append,
+        client=fake,
+        today="2026-12-22",
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+
+    assert code == 0
+    assert len(fake.calls) == 12
+    assert not (results_dir / "gemini-helium-2026-12-22.json").exists()
+    updated = json.loads(newer.read_text(encoding="utf-8"))
+    assert updated["date"] == "2026-12-20"
+    assert updated["summary"]["scored_count"] == 15
+    # Fix C: new records have summary and first_steps while older records without them loaded fine.
+    assert "summary" not in updated["tickets"][0]
+    assert updated["tickets"][2]["summary"] == "Offline evaluation summary."
+    assert updated["tickets"][2]["first_steps"] == ["Check the guide."]
+
+
+def test_resume_missing_file_reports_clearly_and_creates_nothing(tmp_path: Path) -> None:
+    """Fix B: --resume fails clearly when no saved file exists for the requested model."""
+    results_dir = tmp_path / "results"
+    outputs: list[str] = []
+    fake = FakeModelClient([])
+
+    code = evaluate.main(
+        argv=["--model", "gemini-helium", "--resume", "--results-dir", str(results_dir)],
+        input_fn=lambda _prompt: "y",
+        output_fn=outputs.append,
+        client=fake,
+        today="2026-12-22",
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+
+    assert code == 1
+    assert "No saved results file found for model 'gemini-helium'" in "\n".join(outputs)
+    assert fake.calls == []
+    assert not results_dir.exists()
+
+
+def test_records_include_summary_and_first_steps(tmp_path: Path) -> None:
+    """Fix C: per-ticket records persist summary and first_steps."""
+    tickets = _eval_tickets()
+    scripted = [
+        _make_reply(t.expected_category, t.expected_priority, steps=["Restart device.", "Check cable."])
+        for t in tickets
+        if t.id != 15
+    ]
+    results_dir = tmp_path / "results"
+    code = evaluate.main(
+        argv=["--model", "gemini-3.8-flash", "--results-dir", str(results_dir)],
+        input_fn=lambda _prompt: "y",
+        output_fn=lambda _msg: None,
+        client=FakeModelClient(scripted),
+        today="2026-12-21",
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+
+    assert code == 0
+    saved = json.loads((results_dir / "gemini-3.8-flash-2026-12-21.json").read_text(encoding="utf-8"))
+    first = saved["tickets"][0]
+    assert first["summary"] == "Offline evaluation summary."
+    assert first["first_steps"] == ["Restart device.", "Check cable."]
+    # Pre-screened injection ticket also carries safe summary and first_steps.
+    last = saved["tickets"][-1]
+    assert last["injection_detected"] is True
+    assert isinstance(last["summary"], str) and last["summary"]
+    assert isinstance(last["first_steps"], list) and last["first_steps"]
