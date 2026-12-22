@@ -20,6 +20,7 @@ from triage_agent.web_logic import (
     FOOTER_TEXT,
     HISTORY_LIMIT,
     HISTORY_UNAVAILABLE_MESSAGE,
+    INFO_CHIPS,
     LIVE_ACK_LABEL,
     LIVE_ACK_REQUIRED_MESSAGE,
     LIVE_QUOTA_NOTICE,
@@ -30,6 +31,7 @@ from triage_agent.web_logic import (
     MODE_DRY_RUN,
     MODE_LIVE,
     STRONG_USAGE_WARNING_THRESHOLD,
+    TYPE_YOUR_OWN_LABEL,
     DemoCase,
     DryRunSummary,
     FormattedOutcome,
@@ -51,8 +53,6 @@ from triage_agent.web_logic import (
     update_session_counts,
 )
 
-_CUSTOM_SAMPLE_OPTION = "-- Type your own ticket --"
-
 
 def _ensure_session_defaults() -> None:
     """Initialise Streamlit session state keys safely."""
@@ -61,7 +61,7 @@ def _ensure_session_defaults() -> None:
     st.session_state.setdefault("live_quota_confirmed", False)
     st.session_state.setdefault("model_counts", {})
     st.session_state.setdefault("ticket_input", "")
-    st.session_state.setdefault("last_sample_selection", None)
+    st.session_state.setdefault("active_org_id", None)
     st.session_state.setdefault("last_demo_result", None)
     st.session_state.setdefault("last_demo_unmatched", False)
     st.session_state.setdefault("last_dry_run_result", None)
@@ -97,6 +97,13 @@ def _render_mode_banner(text: str, *, key_suffix: str = "") -> None:
         st.text(text)
 
 
+def _render_info_chips() -> None:
+    """Render the three constant empty-state safety chips above the triage form."""
+    with st.container(horizontal=True, wrap=True, gap="small", key="info_chips"):
+        for chip in INFO_CHIPS:
+            st.badge(chip, color="gray", icon=":material/shield:")
+
+
 def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
     """Render sidebar controls and return the selected OrgConfig and mode."""
     st.sidebar.header("Settings")
@@ -104,6 +111,17 @@ def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
     display_names = [cfg.display_name for cfg in org_configs]
     selected_display = st.sidebar.selectbox("Organisation", options=display_names)
     selected_org = next(cfg for cfg in org_configs if cfg.display_name == selected_display)
+
+    if st.session_state["active_org_id"] != selected_org.org_id:
+        previous_org = st.session_state["active_org_id"]
+        st.session_state["active_org_id"] = selected_org.org_id
+        if previous_org is not None:
+            st.session_state["ticket_input"] = ""
+            st.session_state["last_demo_result"] = None
+            st.session_state["last_demo_unmatched"] = False
+            st.session_state["last_dry_run_result"] = None
+            st.session_state["last_error_message"] = None
+            st.session_state["last_notice_message"] = None
 
     selected_mode = st.sidebar.radio(
         "Mode",
@@ -146,12 +164,19 @@ def _render_outcome_card(formatted: FormattedOutcome) -> None:
         with st.container(key="banner_injection"):
             st.text(formatted.injection_notice)
 
+    if formatted.step_trail:
+        with st.container(horizontal=True, wrap=True, gap="small", key="step_trail"):
+            for idx, step in enumerate(formatted.step_trail):
+                with st.container(key=f"step_chip_{step.tone}_{idx}", width="content"):
+                    st.badge(step.label, color="gray")
+
     with st.container(key="triage_result_card", border=True):
-        st.badge(
-            formatted.priority_label,
-            color=formatted.priority_color,
-            icon=formatted.priority_icon,
-        )
+        with st.container(key=f"priority_badge_{formatted.priority}", width="content"):
+            st.badge(
+                formatted.priority_label,
+                color=formatted.priority_color,
+                icon=formatted.priority_icon,
+            )
 
         col_meta, col_details = st.columns([1, 1.4], gap="medium")
         with col_meta:
@@ -209,24 +234,57 @@ def _render_dry_run_card(summary: DryRunSummary) -> None:
             st.text(f"- {title} ({category})")
 
 
-def _handle_demo_sample_selector(org_id: str, demo_cases: list[DemoCase]) -> None:
-    """Show the sample selector in Demo mode and populate the text area on selection change."""
-    org_cases = get_demo_cases_for_org(demo_cases, org_id)
-    option_labels = [_CUSTOM_SAMPLE_OPTION, *(case.label for case in org_cases)]
-    case_by_label = {case.label: case for case in org_cases}
-
-    choice = st.selectbox(
-        "Sample ticket (Demo mode)",
-        options=option_labels,
-        key=f"demo_sample_choice_{org_id}",
+def _on_demo_card_click(
+    selected_org: OrgConfig,
+    case: DemoCase,
+    demo_cases: list[DemoCase],
+) -> None:
+    """Populate and run one clicked Demo sample exactly once via button callback."""
+    st.session_state["ticket_input"] = case.text
+    _handle_submission(
+        selected_org,
+        MODE_DEMO,
+        case.text,
+        demo_cases,
+        live_acknowledged=False,
     )
-    selection_key = (org_id, choice)
-    if st.session_state["last_sample_selection"] != selection_key:
-        st.session_state["last_sample_selection"] = selection_key
-        if choice == _CUSTOM_SAMPLE_OPTION:
-            st.session_state["ticket_input"] = ""
-        else:
-            st.session_state["ticket_input"] = case_by_label[choice].text
+
+
+def _on_type_your_own_click() -> None:
+    """Clear the ticket input and previous Demo result so the user can type freely."""
+    st.session_state["ticket_input"] = ""
+    st.session_state["last_demo_result"] = None
+    st.session_state["last_demo_unmatched"] = False
+    st.session_state["last_error_message"] = None
+    st.session_state["last_notice_message"] = None
+
+
+def _render_demo_sample_cards(
+    selected_org: OrgConfig,
+    demo_cases: list[DemoCase],
+) -> None:
+    """Render Demo sample cards in a two-column grid plus a 'type your own' action."""
+    org_cases = get_demo_cases_for_org(demo_cases, selected_org.org_id)
+    st.caption("Pick a sample ticket to run immediately, or type your own below.")
+    for row_start in range(0, len(org_cases), 2):
+        cols = st.columns(2, gap="small")
+        for col, case in zip(cols, org_cases[row_start : row_start + 2]):
+            with col:
+                with st.container(border=True, key=f"demo_card_{case.id}"):
+                    st.badge(case.category_label, color="gray")
+                    st.button(
+                        case.label,
+                        key=f"demo_run_{case.id}",
+                        width="stretch",
+                        on_click=_on_demo_card_click,
+                        args=(selected_org, case, demo_cases),
+                    )
+    st.button(
+        TYPE_YOUR_OWN_LABEL,
+        key=f"demo_type_own_{selected_org.org_id}",
+        icon=":material/edit:",
+        on_click=_on_type_your_own_click,
+    )
 
 
 def _handle_submission(
@@ -293,6 +351,18 @@ def _handle_submission(
         )
 
 
+def _has_active_result(selected_mode: str) -> bool:
+    """Return True if the active mode currently has a result or unmatched message shown."""
+    if selected_mode == MODE_DEMO:
+        return bool(
+            st.session_state["last_demo_unmatched"]
+            or st.session_state["last_demo_result"] is not None
+        )
+    if selected_mode == MODE_DRY_RUN:
+        return st.session_state["last_dry_run_result"] is not None
+    return st.session_state["last_live_result"] is not None
+
+
 def _render_triage_tab(
     selected_org: OrgConfig,
     selected_mode: str,
@@ -303,12 +373,15 @@ def _render_triage_tab(
 
     if selected_mode == MODE_DEMO:
         _render_mode_banner(DEMO_MODE_BANNER)
-        _handle_demo_sample_selector(selected_org.org_id, demo_cases)
+        _render_demo_sample_cards(selected_org, demo_cases)
     elif selected_mode == MODE_DRY_RUN:
         st.caption(get_mode_description(MODE_DRY_RUN))
     elif not live_acknowledged:
         st.warning(LIVE_QUOTA_NOTICE)
         live_acknowledged = st.checkbox(LIVE_ACK_LABEL, key="live_quota_checkbox")
+
+    if not _has_active_result(selected_mode):
+        _render_info_chips()
 
     with st.form("triage_form"):
         ticket_text = st.text_area(
