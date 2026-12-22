@@ -69,6 +69,7 @@ DEMO_NO_MATCH_MESSAGE = (
 )
 EMPTY_INPUT_MESSAGE = "Please enter a support ticket before clicking Triage."
 NO_MODEL_USED_LABEL = "none - no model was used"
+DEMO_MODEL_USED_LABEL = "none (scripted demo replay)"
 INJECTION_NOTICE_TEXT = (
     "INJECTION DETECTED - This ticket was flagged for IT and no model was used."
 )
@@ -147,6 +148,17 @@ STEP_TONE_COLORS: dict[str, tuple[str, str, str]] = {
     "muted": (BADGE_NEUTRAL_BG, TAB_INACTIVE_TEXT_COLOR, UI_BORDER_COLOR),
 }
 
+# Fixed per-category badge palette: (background, text, border).
+# Shared by build_brand_css() and build_contrast_table().
+CATEGORY_BADGE_COLORS: dict[str, tuple[str, str, str]] = {
+    "hardware": ("#E8EEF5", "#1E3A5F", "#3B5B84"),
+    "network": ("#E6F2FA", "#0C4A6E", "#0284C7"),
+    "account_access": ("#EFEAFF", "#4C1D95", "#6D28D9"),
+    "software": ("#E6F4EA", "#13552B", "#1E7E3E"),
+    "security": ("#FCE8E6", "#8B1E17", "#C5221F"),
+    "other": ("#F3F4F6", "#374151", "#6B7280"),
+}
+
 PRIORITY_BADGE_MAP: dict[str, tuple[str, str, str]] = {
     "urgent": ("Priority: URGENT", "red", ":material/priority_high:"),
     "medium": ("Priority: MEDIUM", "orange", ":material/flag:"),
@@ -180,6 +192,7 @@ __all__ = [
     "BADGE_NEUTRAL_TEXT_COLOR",
     "BADGE_URGENT_BG",
     "BADGE_URGENT_TEXT_COLOR",
+    "CATEGORY_BADGE_COLORS",
     "CATEGORY_LABELS",
     "ContrastCheck",
     "DATAFRAME_HEADER_BG",
@@ -187,6 +200,7 @@ __all__ = [
     "DEFAULT_DEMO_CASES_PATH",
     "DEFAULT_STREAMLIT_CONFIG_PATH",
     "DEMO_MODE_BANNER",
+    "DEMO_MODEL_USED_LABEL",
     "DEMO_NO_MATCH_MESSAGE",
     "DRY_RUN_BANNER",
     "DemoCase",
@@ -626,6 +640,20 @@ def build_contrast_table(
         ContrastCheck(f"{org}: expander header text on white", text, SURFACE_WHITE, 4.5),
     ]
 
+    # Sample card category badges (all 6 categories from CATEGORY_BADGE_COLORS).
+    for category, (cat_bg, cat_text, cat_border) in CATEGORY_BADGE_COLORS.items():
+        checks.append(
+            ContrastCheck(f"{org}: category badge '{category}' text on bg", cat_text, cat_bg, 4.5)
+        )
+        checks.append(
+            ContrastCheck(
+                f"{org}: category badge '{category}' border on white",
+                cat_border,
+                SURFACE_WHITE,
+                3.0,
+            )
+        )
+
     if theme_config is not None:
         theme = theme_config.get("theme", {})
         t_primary = _require_hex_color(theme["primaryColor"], "theme.primaryColor")
@@ -700,6 +728,13 @@ def build_brand_css(branding: OrgBranding) -> str:
     text = _require_hex_color(branding.text_color, "text_color")
     sidebar_bg = derive_sidebar_tint(primary)
 
+    category_badge_css = "".join(
+        f'[class*="st-key-cat_badge_{cat}_"] .stMarkdownBadge {{'
+        f" background-color: {cat_bg} !important; color: {cat_text} !important;"
+        f" border: 1px solid {cat_border}; font-weight: 600; }}\n"
+        for cat, (cat_bg, cat_text, cat_border) in CATEGORY_BADGE_COLORS.items()
+    )
+
     return (
         ":root {"
         f" --brand-primary: {primary};"
@@ -724,17 +759,22 @@ def build_brand_css(branding: OrgBranding) -> str:
         " box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }\n"
         ".brand-header-logo { width: 72px; height: 72px; flex-shrink: 0; }\n"
         ".brand-header-logo svg { width: 100%; height: 100%; display: block; }\n"
-        ".brand-header-text { min-width: 0; flex: 1; }\n"
+        ".brand-header-text { min-width: 0; max-width: 100%; flex: 1; }\n"
         ".brand-header-pill {"
         " display: inline-block; background-color: #FFFFFF; color: var(--brand-primary);"
         " border: 1px solid var(--brand-accent); border-radius: 999px;"
         " font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em;"
         " line-height: 1.2; padding: 0.15rem 0.55rem; margin-bottom: 0.25rem; }\n"
         ".brand-header-title {"
-        " font-size: clamp(1.05rem, 2.2vw, 1.48rem); font-weight: 700; line-height: 1.2;"
-        " margin: 0; color: #FFFFFF; white-space: nowrap; }\n"
+        " font-size: clamp(1.0rem, 2.2vw, 1.48rem); font-weight: 700; line-height: 1.2;"
+        " margin: 0; color: #FFFFFF; white-space: nowrap; overflow-wrap: break-word; max-width: 100%; }\n"
         ".brand-header-tagline {"
         f" font-size: 0.94rem; font-weight: 400; margin: 0.25rem 0 0 0; color: {HEADER_TAGLINE_COLOR}; }}\n"
+        # Heading anchor chain-link icons (checked against Streamlit 1.68.0 StreamlitMarkdown JS).
+        "/* Heading anchor icons: checked against Streamlit 1.68.0. */\n"
+        '[data-testid="stHeaderActionElements"] a[aria-label="Link to heading"],'
+        ' [data-testid="stHeaderActionElements"] a[href^="#"] {'
+        " display: none; }\n"
         # Links: brand primary with underline so links never rely on colour alone.
         ".stApp a, .stApp a:visited {"
         " color: var(--brand-primary); text-decoration: underline; }\n"
@@ -769,20 +809,29 @@ def build_brand_css(branding: OrgBranding) -> str:
         " color: var(--brand-primary); border-bottom: 3px solid var(--brand-primary); }\n"
         '[data-testid="stTabs"] [data-testid="stTabPanel"] {'
         " color: var(--brand-text); }\n"
-        # Radio buttons and checkboxes (data-testid="stRadio", "stRadioOption", "stCheckbox").
+        # Radio buttons and checkboxes (checked against Streamlit 1.68.0 React Aria Radio & Checkbox JS).
+        # Radio DOM: label[data-testid="stRadioOption"] > span(hidden input) + div(row) > div:first-child(ring) > div(dot).
         '[data-testid="stRadio"] label,'
         ' [data-testid="stRadio"] p,'
         ' [data-testid="stRadioOption"],'
         ' [data-testid="stCheckbox"] label,'
         ' [data-testid="stCheckbox"] p {'
         " color: var(--brand-text); opacity: 1; }\n"
-        '[data-testid="stRadio"] input[type="radio"],'
-        ' [data-testid="stCheckbox"] input[type="checkbox"] {'
-        " accent-color: var(--brand-primary); }\n"
-        '[data-testid="stRadioOption"][data-selected="true"],'
-        ' [data-testid="stRadioOption"][aria-checked="true"],'
-        ' [data-testid="stRadio"] [aria-checked="true"] ~ div p {'
+        '[data-testid="stRadio"] [data-testid="stRadioOption"] > div > div:first-child {'
+        " border-color: var(--brand-border); }\n"
+        '[data-testid="stRadio"] [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child {'
+        " background-color: var(--brand-primary); border-color: var(--brand-primary); }\n"
+        '[data-testid="stRadio"] [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child > div {'
+        " background-color: #FFFFFF; }\n"
+        '[data-testid="stRadio"] [data-testid="stRadioOption"][data-selected="true"] p {'
         " color: var(--brand-primary); font-weight: 600; }\n"
+        # Checkbox DOM: div[data-testid="stCheckbox"] > label[data-selected] > span(hidden input) + div:first-of-type(box) > svg.
+        '[data-testid="stCheckbox"] label > div:first-of-type {'
+        " border-color: var(--brand-border); }\n"
+        '[data-testid="stCheckbox"] label[data-selected="true"] > div:first-of-type {'
+        " background-color: var(--brand-primary); border-color: var(--brand-primary); }\n"
+        '[data-testid="stCheckbox"] label[data-selected="true"] > div:first-of-type svg {'
+        " stroke: #FFFFFF; fill: none; }\n"
         # Selectbox control and virtual dropdown menu (data-testid="stSelectbox", "stSelectboxVirtualDropdown").
         '[data-testid="stSelectbox"] input,'
         ' [data-testid="stSelectbox"] [role="combobox"],'
@@ -852,6 +901,7 @@ def build_brand_css(branding: OrgBranding) -> str:
         " opacity: 1; border-radius: 6px; padding: 0.15rem 0.45rem; }\n"
         ".stMarkdownBadge * { color: inherit !important; }\n"
         ".st-key-info_chips .stMarkdownBadge,"
+        ' .st-key-result_meta_chips .stMarkdownBadge,'
         ' [class*="st-key-step_chip_"] .stMarkdownBadge {'
         " white-space: normal; line-height: 1.3; }\n"
         ".st-key-priority_badge_urgent .stMarkdownBadge {"
@@ -915,15 +965,21 @@ def build_brand_css(branding: OrgBranding) -> str:
         '[class*="st-key-step_chip_muted"] .stMarkdownBadge {'
         f" background-color: {BADGE_NEUTRAL_BG} !important; color: {TAB_INACTIVE_TEXT_COLOR} !important;"
         f" border: 1px solid {UI_BORDER_COLOR}; }}\n"
-        # Demo sample cards container styling.
+        # Demo sample cards container styling with organisation accent top border.
         '[class*="st-key-demo_card_"] {'
         " background-color: #FFFFFF; color: var(--brand-text);"
-        " border-color: var(--brand-border); border-radius: 10px; }\n"
-        # Phone responsive rules.
-        "@media (max-width: 640px) {"
+        " border-color: var(--brand-border); border-top: 4px solid var(--brand-accent);"
+        " border-radius: 10px; }\n"
+        # Fixed per-category badge palette for sample cards.
+        + category_badge_css
+        # Phone responsive rules (tested down to 360px so long org titles wrap cleanly without clipping).
+        + "@media (max-width: 640px) {"
         " .brand-header { flex-direction: column; align-items: flex-start; padding: 0.85rem; gap: 0.6rem; }"
         " .brand-header-logo { width: 44px; height: 44px; }"
-        " .brand-header-title { font-size: 1.2rem; white-space: normal; }"
+        " .brand-header-text { width: 100%; }"
+        " .brand-header-title {"
+        " font-size: clamp(0.95rem, 4.6vw, 1.18rem); white-space: normal;"
+        " overflow-wrap: break-word; word-break: normal; hyphens: none; }"
         " .brand-header-tagline { font-size: 0.88rem; }"
         " .st-key-triage_result_card { padding: 0.6rem 0.7rem; }"
         " }"
@@ -991,7 +1047,11 @@ def _build_status_banner(is_security: bool, escalated: bool) -> tuple[str | None
     return None, "none"
 
 
-def build_step_trail(outcome: TriageOutcome) -> tuple[PipelineStep, ...]:
+def build_step_trail(
+    outcome: TriageOutcome,
+    *,
+    is_demo: bool = False,
+) -> tuple[PipelineStep, ...]:
     """Build plain-text pipeline step chips from the real triage outcome."""
     result = outcome.result
     is_security = result.category == "security"
@@ -1003,6 +1063,8 @@ def build_step_trail(outcome: TriageOutcome) -> tuple[PipelineStep, ...]:
 
     if result.injection_detected:
         classified_step = PipelineStep(name="Classified", status="skipped", tone="muted")
+    elif is_demo:
+        classified_step = PipelineStep(name="Classified", status="replayed (demo)", tone="muted")
     elif result.model_used:
         classified_step = PipelineStep(name="Classified", status="done", tone="ok")
     elif "model_fallback" in result.rule_notes:
@@ -1035,12 +1097,18 @@ def build_step_trail(outcome: TriageOutcome) -> tuple[PipelineStep, ...]:
 def format_outcome_for_display(
     outcome: TriageOutcome,
     *,
+    is_demo: bool = False,
     project_root: Path = PROJECT_ROOT,
 ) -> FormattedOutcome:
     """Convert a TriageOutcome into plain strings safe for display without echoing ticket text."""
     result = outcome.result
     is_security = result.category == "security"
-    model_used_label = result.model_used if result.model_used else NO_MODEL_USED_LABEL
+    if result.injection_detected:
+        model_used_label = NO_MODEL_USED_LABEL
+    elif is_demo:
+        model_used_label = DEMO_MODEL_USED_LABEL
+    else:
+        model_used_label = result.model_used if result.model_used else NO_MODEL_USED_LABEL
     banner_text, banner_kind = _build_status_banner(is_security, outcome.escalated)
     injection_notice = INJECTION_NOTICE_TEXT if result.injection_detected else None
     priority_label, priority_color, priority_icon = PRIORITY_BADGE_MAP.get(
@@ -1078,7 +1146,7 @@ def format_outcome_for_display(
         status_banner_kind=banner_kind,
         escalation_rel_path=escalation_rel_path,
         draft_text=draft_text,
-        step_trail=build_step_trail(outcome),
+        step_trail=build_step_trail(outcome, is_demo=is_demo),
     )
 
 

@@ -50,6 +50,7 @@ from triage_agent.web_logic import (
     run_demo_triage,
     run_dry_run,
     run_live_triage,
+    strip_fictional_suffix,
     update_session_counts,
 )
 
@@ -108,9 +109,13 @@ def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
     """Render sidebar controls and return the selected OrgConfig and mode."""
     st.sidebar.header("Settings")
 
-    display_names = [cfg.display_name for cfg in org_configs]
-    selected_display = st.sidebar.selectbox("Organisation", options=display_names)
-    selected_org = next(cfg for cfg in org_configs if cfg.display_name == selected_display)
+    org_by_id = {cfg.org_id: cfg for cfg in org_configs}
+    selected_org_id = st.sidebar.selectbox(
+        "Organisation",
+        options=[cfg.org_id for cfg in org_configs],
+        format_func=lambda org_id: strip_fictional_suffix(org_by_id[org_id].display_name),
+    )
+    selected_org = org_by_id[selected_org_id]
 
     if st.session_state["active_org_id"] != selected_org.org_id:
         previous_org = st.session_state["active_org_id"]
@@ -171,30 +176,28 @@ def _render_outcome_card(formatted: FormattedOutcome) -> None:
                     st.badge(step.label, color="gray")
 
     with st.container(key="triage_result_card", border=True):
-        with st.container(key=f"priority_badge_{formatted.priority}", width="content"):
+        with st.container(key=f"priority_badge_{formatted.priority}", width="stretch"):
             st.badge(
                 formatted.priority_label,
                 color=formatted.priority_color,
                 icon=formatted.priority_icon,
             )
 
-        col_meta, col_details = st.columns([1, 1.4], gap="medium")
-        with col_meta:
-            st.text(f"Category: {formatted.category_label}")
-            st.text(f"Priority: {formatted.priority}")
-            st.text(f"Confidence: {formatted.confidence}")
-            st.text(f"Escalated: {formatted.escalation_label}")
-            st.text(f"Model used: {formatted.model_used_label}")
+        with st.container(horizontal=True, wrap=True, gap="small", key="result_meta_chips"):
+            with st.container(key=f"cat_badge_{formatted.category}_result", width="content"):
+                st.badge(f"Category: {formatted.category_label}", color="gray")
+            st.badge(f"Confidence: {formatted.confidence}", color="gray")
+            st.badge(f"Model used: {formatted.model_used_label}", color="gray")
+            st.badge(f"Escalated: {formatted.escalation_label}", color="gray")
 
-        with col_details:
-            st.subheader("Summary")
-            st.text(formatted.summary)
-            st.subheader("First steps")
-            if formatted.first_steps:
-                for index, step in enumerate(formatted.first_steps, start=1):
-                    st.text(f"{index}. {step}")
-            else:
-                st.text("none")
+        st.subheader("Summary")
+        st.text(formatted.summary)
+        st.subheader("First steps")
+        if formatted.first_steps:
+            for index, step in enumerate(formatted.first_steps, start=1):
+                st.text(f"{index}. {step}")
+        else:
+            st.text("none")
 
         if formatted.warnings:
             st.subheader("Warnings")
@@ -271,7 +274,8 @@ def _render_demo_sample_cards(
         for col, case in zip(cols, org_cases[row_start : row_start + 2]):
             with col:
                 with st.container(border=True, key=f"demo_card_{case.id}"):
-                    st.badge(case.category_label, color="gray")
+                    with st.container(key=f"cat_badge_{case.category}_{case.id}", width="content"):
+                        st.badge(case.category_label, color="gray")
                     st.button(
                         case.label,
                         key=f"demo_run_{case.id}",
@@ -316,7 +320,10 @@ def _handle_submission(
             st.session_state["last_demo_result"] = None
             st.session_state["last_demo_unmatched"] = True
         else:
-            st.session_state["last_demo_result"] = format_outcome_for_display(outcome)
+            st.session_state["last_demo_result"] = format_outcome_for_display(
+                outcome,
+                is_demo=True,
+            )
         return
 
     if selected_mode == MODE_DRY_RUN:

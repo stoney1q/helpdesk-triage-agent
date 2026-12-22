@@ -12,6 +12,7 @@ from triage_agent.llm_client import FakeModelClient
 from triage_agent.triage import PROJECT_ROOT, triage_ticket as real_triage_ticket
 from triage_agent.web_logic import (
     DEMO_MODE_BANNER,
+    DEMO_MODEL_USED_LABEL,
     DEMO_NO_MATCH_MESSAGE,
     DRY_RUN_BANNER,
     FICTIONAL_DEMO_PILL,
@@ -89,6 +90,11 @@ def test_app_loads_in_demo_mode_with_info_chips_and_sample_cards() -> None:
     assert TYPE_YOUR_OWN_LABEL in button_labels
     # Dropdown was replaced by sample cards (only the sidebar Organisation selectbox remains).
     assert [s.label for s in at.selectbox] == ["Organisation"]
+    assert at.sidebar.selectbox[0].options == [
+        "Glory School Complex",
+        "Association of Ghana Startups",
+    ]
+    assert at.sidebar.selectbox[0].value == "glory_school"
 
 
 def test_demo_sample_card_runs_once_and_does_not_touch_real_data_or_outbox() -> None:
@@ -114,10 +120,14 @@ def test_demo_sample_card_runs_once_and_does_not_touch_real_data_or_outbox() -> 
     rendered = _all_text(at)
     assert DEMO_MODE_BANNER in rendered
     assert sample.model_reply["summary"] in rendered
+    assert f"Model used: {DEMO_MODEL_USED_LABEL}" in rendered
+    assert "gemini-3.8-flash" not in rendered
     assert "Screened: clear" in rendered
-    assert "Classified: done" in rendered
+    assert "Classified: replayed (demo)" in rendered
     assert "Rules applied: none triggered" in rendered
     assert "Resolved: no escalation" in rendered
+    # Duplicate plain-text Priority line removed (only the badge remains).
+    assert "\nPriority: low\n" not in f"\n{rendered}\n"
     assert _snapshot_dir(real_data) == data_before
     assert _snapshot_dir(real_outbox) == outbox_before
 
@@ -171,7 +181,7 @@ def test_switching_organisation_changes_header_logo_and_colors() -> None:
     assert gs.branding.accent_color in gs_rendered
     assert FOOTER_TEXT in gs_rendered
 
-    at.sidebar.selectbox[0].select(ags.display_name).run()
+    at.sidebar.selectbox[0].select(ags.org_id).run()
     assert not at.exception
     ags_rendered = _all_text(at)
     assert strip_fictional_suffix(ags.display_name) in ags_rendered
@@ -203,7 +213,7 @@ def test_demo_injection_sample_shows_notice_skipped_model_and_no_model() -> None
 
     at = AppTest.from_file(str(WEB_APP_PATH), default_timeout=15)
     at.run()
-    at.sidebar.selectbox[0].select("Association of Ghana Startups (Fictional)").run()
+    at.sidebar.selectbox[0].select("ags").run()
     _find_button(at, inj_case.label).click().run()
 
     assert not at.exception

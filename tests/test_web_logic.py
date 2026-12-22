@@ -14,8 +14,10 @@ from triage_agent.rules import TriageResult, screen_ticket
 from triage_agent.storage import init_db, mark_escalated, save_ticket
 from triage_agent.triage import PROJECT_ROOT, TriageOutcome
 from triage_agent.web_logic import (
+    CATEGORY_BADGE_COLORS,
     CATEGORY_LABELS,
     ContrastCheck,
+    DEMO_MODEL_USED_LABEL,
     DEMO_NO_MATCH_MESSAGE,
     DRY_RUN_BANNER,
     ESCALATED_BANNER_TEXT,
@@ -212,6 +214,45 @@ def test_step_trail_injection_normal_escalated_and_fallback() -> None:
         ("Classified", "fallback"),
         ("Rules applied", "1 triggered"),
         ("Escalated", "yes (IT review)"),
+    ]
+
+
+def test_demo_vs_live_model_used_and_step_trail() -> None:
+    """Demo mode shows scripted replay wording while Live mode keeps the real model name."""
+    outcome = _make_outcome(
+        "hardware",
+        priority="low",
+        escalated=False,
+        model_used="gemini-3.8-flash",
+        injection_detected=False,
+        rule_notes=(),
+    )
+    demo_formatted = format_outcome_for_display(outcome, is_demo=True)
+    assert demo_formatted.model_used_label == DEMO_MODEL_USED_LABEL
+    assert demo_formatted.model_used_label == "none (scripted demo replay)"
+    assert ("Classified", "replayed (demo)") in [
+        (s.name, s.status) for s in demo_formatted.step_trail
+    ]
+
+    live_formatted = format_outcome_for_display(outcome, is_demo=False)
+    assert live_formatted.model_used_label == "gemini-3.8-flash"
+    assert ("Classified", "done") in [
+        (s.name, s.status) for s in live_formatted.step_trail
+    ]
+
+    # Injection in Demo mode never replays a model reply.
+    inj_outcome = _make_outcome(
+        "security",
+        priority="urgent",
+        escalated=True,
+        model_used=None,
+        injection_detected=True,
+        rule_notes=("injection_detected:instruction_override",),
+    )
+    inj_demo = format_outcome_for_display(inj_outcome, is_demo=True)
+    assert inj_demo.model_used_label == NO_MODEL_USED_LABEL
+    assert ("Classified", "skipped") in [
+        (s.name, s.status) for s in inj_demo.step_trail
     ]
 
 
@@ -423,12 +464,23 @@ def test_build_brand_css_and_logo_for_both_orgs(org_id: str) -> None:
         ".stMarkdownBadge",
         '[data-testid="stTab"]',
         '[data-testid="stRadioOption"]',
+        '[data-testid="stRadioOption"][data-selected="true"] > div > div:first-child',
+        '[data-testid="stRadioOption"][data-selected="true"] > div > div:first-child > div',
+        '[data-testid="stCheckbox"] label[data-selected="true"] > div:first-of-type',
+        '[data-testid="stHeaderActionElements"] a[aria-label="Link to heading"]',
+        "overflow-wrap: break-word;",
+        "border-top: 4px solid var(--brand-accent);",
         '[data-testid="stSelectboxVirtualDropdown"]',
         '[data-testid="stDataFrame"]',
         ":focus-visible",
         ".stApp a",
     ):
         assert selector in css, f"Missing CSS selector: {selector}"
+
+    for cat in CATEGORY_BADGE_COLORS:
+        assert f'st-key-cat_badge_{cat}_' in css
+
+    assert "1.68.0" in css
 
     # No external fonts, images, or remote URLs.
     lowered_css = css.lower()
@@ -512,6 +564,16 @@ def test_find_failing_contrast_pairs_reports_names() -> None:
     failing = find_failing_contrast_pairs(checks)
     assert len(failing) == 1
     assert failing[0][0].name == "bad pale grey on white"
+
+
+def test_contrast_table_includes_all_category_badges() -> None:
+    """Every sample card category badge pair is checked in build_contrast_table."""
+    cfg = load_org_config("glory_school")
+    table = build_contrast_table(cfg)
+    names = {check.name for check in table}
+    for cat in CATEGORY_BADGE_COLORS:
+        assert f"glory_school: category badge '{cat}' text on bg" in names
+        assert f"glory_school: category badge '{cat}' border on white" in names
 
 
 def test_web_py_has_single_unsafe_allow_html_only_for_brand_header() -> None:
