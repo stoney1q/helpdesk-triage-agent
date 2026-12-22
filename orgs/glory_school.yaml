@@ -16,3 +16,12 @@ it_contact_email: school-it-desk@example.org
 database_path: data/tickets.db
 outbox_dir: outbox
 max_kb_matches: 3
+
+# Original fictional branding for the demo web page (not official colours or logos).
+branding:
+  primary_color: "#16325C"
+  accent_color: "#D4A017"
+  background_color: "#F5F7FA"
+  text_color: "#1A2433"
+  tagline: "Classroom and campus IT helpdesk demo"
+  logo_path: "assets/logos/glory_school.svg"

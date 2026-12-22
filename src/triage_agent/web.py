@@ -17,6 +17,7 @@ from triage_agent.web_logic import (
     DEMO_MODE_BANNER,
     DEMO_NO_MATCH_MESSAGE,
     EMPTY_INPUT_MESSAGE,
+    FOOTER_TEXT,
     HISTORY_LIMIT,
     HISTORY_UNAVAILABLE_MESSAGE,
     LIVE_ACK_LABEL,
@@ -32,6 +33,7 @@ from triage_agent.web_logic import (
     DemoCase,
     DryRunSummary,
     FormattedOutcome,
+    build_brand_html,
     build_history_rows,
     can_run_live,
     format_outcome_for_display,
@@ -88,6 +90,13 @@ def _get_or_create_live_client() -> ModelClient:
     return created
 
 
+def _render_mode_banner(text: str, *, key_suffix: str = "") -> None:
+    """Render a styled mode banner using plain text inside a CSS-keyed container."""
+    container_key = f"banner_mode_{key_suffix}" if key_suffix else "banner_mode"
+    with st.container(key=container_key):
+        st.text(text)
+
+
 def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
     """Render sidebar controls and return the selected OrgConfig and mode."""
     st.sidebar.header("Settings")
@@ -101,7 +110,7 @@ def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
         options=list(MODES),
         index=0,
     )
-    st.sidebar.text(get_mode_description(selected_mode))
+    st.sidebar.caption(get_mode_description(selected_mode))
 
     if selected_mode == MODE_LIVE:
         st.sidebar.subheader("Model chain")
@@ -113,12 +122,13 @@ def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
             st.session_state["model_counts"],
             warning_threshold=STRONG_USAGE_WARNING_THRESHOLD,
         )
-        if usage.has_warning:
-            st.sidebar.warning(
-                f"WARNING: At least one model has reached {STRONG_USAGE_WARNING_THRESHOLD} "
-                f"or more requests in this session ({LIVE_QUOTA_TEXT})."
-            )
-        st.sidebar.text(usage.summary_text)
+        with st.sidebar.container(key="quota_card"):
+            if usage.has_warning:
+                st.warning(
+                    f"WARNING: At least one model has reached {STRONG_USAGE_WARNING_THRESHOLD} "
+                    f"or more requests in this session ({LIVE_QUOTA_TEXT})."
+                )
+            st.text(usage.summary_text)
 
     return selected_org, selected_mode
 
@@ -126,63 +136,77 @@ def _render_sidebar(org_configs: list[OrgConfig]) -> tuple[OrgConfig, str]:
 def _render_outcome_card(formatted: FormattedOutcome) -> None:
     """Render a FormattedOutcome using plain text/code only (never HTML or markdown)."""
     if formatted.status_banner_text is not None:
-        if formatted.status_banner_kind == "error":
-            st.error(formatted.status_banner_text)
-        else:
-            st.warning(formatted.status_banner_text)
+        banner_key = (
+            "banner_security" if formatted.status_banner_kind == "error" else "banner_escalated"
+        )
+        with st.container(key=banner_key):
+            st.text(formatted.status_banner_text)
 
     if formatted.injection_notice is not None:
-        st.error(formatted.injection_notice)
+        with st.container(key="banner_injection"):
+            st.text(formatted.injection_notice)
 
-    col_cat, col_prio, col_conf, col_esc = st.columns(4)
-    col_cat.metric("Category", formatted.category_label)
-    col_prio.metric("Priority", formatted.priority)
-    col_conf.metric("Confidence", formatted.confidence)
-    col_esc.metric("Escalated", formatted.escalation_label)
+    with st.container(key="triage_result_card", border=True):
+        st.badge(
+            formatted.priority_label,
+            color=formatted.priority_color,
+            icon=formatted.priority_icon,
+        )
 
-    st.subheader("Summary")
-    st.text(formatted.summary)
+        col_meta, col_details = st.columns([1, 1.4], gap="medium")
+        with col_meta:
+            st.text(f"Category: {formatted.category_label}")
+            st.text(f"Priority: {formatted.priority}")
+            st.text(f"Confidence: {formatted.confidence}")
+            st.text(f"Escalated: {formatted.escalation_label}")
+            st.text(f"Model used: {formatted.model_used_label}")
 
-    st.subheader("First steps")
-    if formatted.first_steps:
-        for index, step in enumerate(formatted.first_steps, start=1):
-            st.text(f"{index}. {step}")
-    else:
-        st.text("none")
-
-    st.subheader("Model used")
-    st.text(formatted.model_used_label)
-
-    if formatted.warnings:
-        st.subheader("Warnings")
-        for warning in formatted.warnings:
-            st.text(f"- {warning}")
-
-    if formatted.escalated and formatted.escalation_rel_path is not None:
-        with st.expander("Escalation draft preview", expanded=False):
-            st.text(f"Draft file: {formatted.escalation_rel_path}")
-            if formatted.draft_text is not None:
-                st.code(formatted.draft_text, language=None)
+        with col_details:
+            st.subheader("Summary")
+            st.text(formatted.summary)
+            st.subheader("First steps")
+            if formatted.first_steps:
+                for index, step in enumerate(formatted.first_steps, start=1):
+                    st.text(f"{index}. {step}")
             else:
-                st.text("Draft file could not be read.")
+                st.text("none")
+
+        if formatted.warnings:
+            st.subheader("Warnings")
+            for warning in formatted.warnings:
+                st.text(f"- {warning}")
+
+        if formatted.escalated and formatted.escalation_rel_path is not None:
+            with st.expander(
+                "Escalation draft preview",
+                expanded=False,
+                icon=":material/drafts:",
+            ):
+                st.text(f"Draft file: {formatted.escalation_rel_path}")
+                if formatted.draft_text is not None:
+                    st.code(formatted.draft_text, language=None)
+                else:
+                    st.text("Draft file could not be read.")
 
 
 def _render_dry_run_card(summary: DryRunSummary) -> None:
     """Render dry-run results with plain text only."""
-    st.info(summary.banner)
-    if summary.injection_detected:
-        pattern = summary.injection_reason or "unknown"
-        st.error("INJECTION CHECK: FLAGGED (no model would be called).")
-        st.text(f"Matched pattern: {pattern}")
-    else:
-        st.text("Injection check: clear")
+    _render_mode_banner(summary.banner, key_suffix="dry_run")
+    with st.container(key="triage_result_card", border=True):
+        if summary.injection_detected:
+            pattern = summary.injection_reason or "unknown"
+            with st.container(key="banner_injection"):
+                st.text("INJECTION CHECK: FLAGGED (no model would be called).")
+            st.text(f"Matched pattern: {pattern}")
+        else:
+            st.text("Injection check: clear")
 
-    st.subheader("Matched knowledge base guides")
-    if not summary.matched_titles:
-        st.text("none")
-        return
-    for title, category in zip(summary.matched_titles, summary.matched_categories):
-        st.text(f"- {title} ({category})")
+        st.subheader("Matched knowledge base guides")
+        if not summary.matched_titles:
+            st.text("none")
+            return
+        for title, category in zip(summary.matched_titles, summary.matched_categories):
+            st.text(f"- {title} ({category})")
 
 
 def _handle_demo_sample_selector(org_id: str, demo_cases: list[DemoCase]) -> None:
@@ -278,10 +302,10 @@ def _render_triage_tab(
     live_acknowledged = bool(st.session_state["live_quota_confirmed"])
 
     if selected_mode == MODE_DEMO:
-        st.info(DEMO_MODE_BANNER)
+        _render_mode_banner(DEMO_MODE_BANNER)
         _handle_demo_sample_selector(selected_org.org_id, demo_cases)
     elif selected_mode == MODE_DRY_RUN:
-        st.info(get_mode_description(MODE_DRY_RUN))
+        st.caption(get_mode_description(MODE_DRY_RUN))
     elif not live_acknowledged:
         st.warning(LIVE_QUOTA_NOTICE)
         live_acknowledged = st.checkbox(LIVE_ACK_LABEL, key="live_quota_checkbox")
@@ -294,7 +318,7 @@ def _render_triage_tab(
             key="ticket_input",
             placeholder="Describe the IT issue here...",
         )
-        submitted = st.form_submit_button("Triage")
+        submitted = st.form_submit_button("Triage", width="stretch")
 
     if submitted:
         _handle_submission(
@@ -312,10 +336,8 @@ def _render_triage_tab(
 
     if selected_mode == MODE_DEMO:
         if st.session_state["last_demo_unmatched"]:
-            st.warning(DEMO_MODE_BANNER)
             st.text(DEMO_NO_MATCH_MESSAGE)
         elif st.session_state["last_demo_result"] is not None:
-            st.warning(DEMO_MODE_BANNER)
             _render_outcome_card(st.session_state["last_demo_result"])
     elif selected_mode == MODE_DRY_RUN:
         if st.session_state["last_dry_run_result"] is not None:
@@ -340,7 +362,12 @@ def _render_history_tab(selected_org: OrgConfig, selected_mode: str) -> None:
         return
 
     st.text(f"Newest {HISTORY_LIMIT} tickets for {selected_org.display_name}:")
-    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.dataframe(
+        rows,
+        hide_index=True,
+        width="stretch",
+        alt=f"Recent triaged tickets for {selected_org.display_name}",
+    )
 
 
 def _render_about_tab() -> None:
@@ -368,16 +395,23 @@ def _render_about_tab() -> None:
     )
 
 
+def _render_footer() -> None:
+    """Render the small static demo disclaimer footer."""
+    with st.container(key="app_footer"):
+        st.caption(FOOTER_TEXT)
+
+
 def main() -> None:
     """Entry point for rendering the Streamlit helpdesk triage page."""
-    st.set_page_config(page_title="Helpdesk Triage Agent", layout="wide")
+    st.set_page_config(page_title="Helpdesk Triage Agent", layout="centered")
     _ensure_session_defaults()
 
     org_configs = load_org_configs()
     demo_cases = load_demo_cases()
-
-    st.title("Helpdesk Triage Agent")
     selected_org, selected_mode = _render_sidebar(org_configs)
+
+    # Single place in the app using unsafe_allow_html: strictly validated org CSS + SVG + header.
+    st.markdown(build_brand_html(selected_org), unsafe_allow_html=True)
 
     tab_triage, tab_history, tab_about = st.tabs(["Triage", "History", "About"])
     with tab_triage:
@@ -386,6 +420,8 @@ def main() -> None:
         _render_history_tab(selected_org, selected_mode)
     with tab_about:
         _render_about_tab()
+
+    _render_footer()
 
 
 if __name__ == "__main__":

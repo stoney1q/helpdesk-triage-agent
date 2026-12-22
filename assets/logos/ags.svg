@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Rocket badge">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#1B5E3A"/>
+  <rect x="5" y="5" width="54" height="54" rx="11" fill="none" stroke="#E06D1F" stroke-width="2"/>
+  <polygon points="24,35 16,44 25,42" fill="#E06D1F"/>
+  <polygon points="40,35 48,44 39,42" fill="#E06D1F"/>
+  <path d="M32,12 C40,20 42,31 40,42 L24,42 C22,31 24,20 32,12 Z" fill="#FFFFFF"/>
+  <path d="M32,12 C36,16 38,20 39,24 L25,24 C26,20 28,16 32,12 Z" fill="#E06D1F"/>
+  <circle cx="32" cy="31" r="4.5" fill="#1B5E3A"/>
+  <circle cx="32" cy="31" r="2.5" fill="#DCE8E1"/>
+  <polygon points="28,42 36,42 32,53" fill="#E06D1F"/>
+  <polygon points="30,42 34,42 32,49" fill="#FFFFFF"/>
+</svg>

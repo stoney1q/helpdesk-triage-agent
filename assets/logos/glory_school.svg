@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Graduation cap badge">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#16325C"/>
+  <rect x="5" y="5" width="54" height="54" rx="11" fill="none" stroke="#D4A017" stroke-width="2"/>
+  <polygon points="32,16 54,26 32,36 10,26" fill="#FFFFFF"/>
+  <polygon points="32,19 48,26 32,33 16,26" fill="#E9EEF5"/>
+  <path d="M19,31 L19,42 C19,46 45,46 45,42 L45,31 L32,37 Z" fill="#D4A017"/>
+  <line x1="50" y1="28" x2="50" y2="43" stroke="#D4A017" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="50" cy="45" r="3" fill="#FFFFFF"/>
+  <rect x="48" y="46" width="4" height="5" rx="1.5" fill="#D4A017"/>
+</svg>

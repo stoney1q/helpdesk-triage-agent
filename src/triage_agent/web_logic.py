@@ -6,15 +6,22 @@ they can be unit-tested directly without starting a server.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import html
 import json
+from pathlib import Path
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from triage_agent.cli import _friendly_config_error_message
-from triage_agent.config import SUPPORTED_ORGS, OrgConfig, load_org_config
+from triage_agent.config import (
+    DEFAULT_ASSETS_DIR,
+    SUPPORTED_ORGS,
+    OrgBranding,
+    OrgConfig,
+    load_org_config,
+)
 from triage_agent.knowledge_base import load_org_guides, match_guides
 from triage_agent.llm_client import (
     EXPECTED_KEYS,
@@ -79,6 +86,35 @@ HISTORY_UNAVAILABLE_MESSAGE = (
 STRONG_USAGE_WARNING_THRESHOLD = 10
 HISTORY_LIMIT = 10
 DEFAULT_DEMO_CASES_PATH = PROJECT_ROOT / "demo" / "demo_cases.json"
+FOOTER_TEXT = "Fictional organisations, demo project, nothing is ever emailed."
+
+SECURITY_BANNER_TEXT = "SECURITY - escalated to IT"
+ESCALATED_BANNER_TEXT = "ESCALATED - flagged for IT review"
+
+SECURITY_BANNER_BG = "#FCE8E6"
+SECURITY_BANNER_TEXT_COLOR = "#8B1E17"
+SECURITY_BANNER_BORDER = "#C5221F"
+
+ESCALATED_BANNER_BG = "#FEF3CD"
+ESCALATED_BANNER_TEXT_COLOR = "#5C3D00"
+ESCALATED_BANNER_BORDER = "#B7791F"
+
+MODE_BANNER_BG = "#EEF2F7"
+MODE_BANNER_TEXT_COLOR = "#1A2433"
+
+PRIORITY_BADGE_MAP: dict[str, tuple[str, str, str]] = {
+    "urgent": ("Priority: URGENT", "red", ":material/priority_high:"),
+    "medium": ("Priority: MEDIUM", "orange", ":material/flag:"),
+    "low": ("Priority: LOW", "green", ":material/low_priority:"),
+}
+
+_HEX_COLOR_PATTERN = re.compile(r"\A#[0-9A-Fa-f]{6}\Z")
+_UNSAFE_SVG_PATTERN = re.compile(
+    r"<\s*(?:script|foreignobject|image|iframe|object|embed)\b"
+    r"|\bon[a-z]+\s*="
+    r"|javascript:",
+    re.IGNORECASE,
+)
 
 CATEGORY_LABELS: dict[str, str] = {
     "hardware": "Hardware",
@@ -98,6 +134,11 @@ __all__ = [
     "DemoCase",
     "DryRunSummary",
     "EMPTY_INPUT_MESSAGE",
+    "ESCALATED_BANNER_BG",
+    "ESCALATED_BANNER_BORDER",
+    "ESCALATED_BANNER_TEXT",
+    "ESCALATED_BANNER_TEXT_COLOR",
+    "FOOTER_TEXT",
     "FormattedOutcome",
     "HISTORY_LIMIT",
     "HISTORY_UNAVAILABLE_MESSAGE",
@@ -108,15 +149,25 @@ __all__ = [
     "LIVE_QUOTA_TEXT",
     "MAX_TICKET_LENGTH",
     "MODES",
+    "MODE_BANNER_BG",
+    "MODE_BANNER_TEXT_COLOR",
     "MODE_DEMO",
     "MODE_DESCRIPTIONS",
     "MODE_DRY_RUN",
     "MODE_LIVE",
     "NO_MODEL_USED_LABEL",
+    "PRIORITY_BADGE_MAP",
+    "SECURITY_BANNER_BG",
+    "SECURITY_BANNER_BORDER",
+    "SECURITY_BANNER_TEXT",
+    "SECURITY_BANNER_TEXT_COLOR",
     "STRONG_USAGE_WARNING_THRESHOLD",
     "SessionUsage",
+    "build_brand_css",
+    "build_brand_html",
     "build_history_rows",
     "can_run_live",
+    "contrast_ratio",
     "format_outcome_for_display",
     "friendly_config_error_message",
     "get_demo_cases_for_org",
@@ -125,9 +176,11 @@ __all__ = [
     "get_session_usage",
     "history_available_in_mode",
     "load_demo_cases",
+    "load_logo_svg",
     "load_org_configs",
     "match_demo_case",
     "normalise_for_match",
+    "relative_luminance",
     "run_demo_triage",
     "run_dry_run",
     "run_live_triage",
@@ -153,6 +206,9 @@ class FormattedOutcome:
     category: str
     category_label: str
     priority: str
+    priority_label: str
+    priority_color: str
+    priority_icon: str
     confidence: str
     summary: str
     first_steps: tuple[str, ...]
@@ -317,14 +373,166 @@ def _read_draft_text(escalation_file: Path | None) -> str | None:
         return None
 
 
+def _require_hex_color(value: str, name: str) -> str:
+    """Validate that a colour passed to CSS/contrast helpers is strict #RRGGBB hex."""
+    if not isinstance(value, str) or not _HEX_COLOR_PATTERN.match(value):
+        raise ValueError(f"Invalid hex colour for {name}: {value!r}")
+    return value.upper()
+
+
+def _channel_to_linear(channel_byte: int) -> float:
+    """Convert an 8-bit sRGB channel (0..255) to linear light value."""
+    srgb = channel_byte / 255.0
+    if srgb <= 0.03928:
+        return srgb / 12.92
+    return ((srgb + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(hex_color: str) -> float:
+    """Return WCAG relative luminance (0.0 to 1.0) for a #RRGGBB colour."""
+    clean = _require_hex_color(hex_color, "luminance")
+    red = _channel_to_linear(int(clean[1:3], 16))
+    green = _channel_to_linear(int(clean[3:5], 16))
+    blue = _channel_to_linear(int(clean[5:7], 16))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast_ratio(foreground: str, background: str) -> float:
+    """Return WCAG contrast ratio between two #RRGGBB colours."""
+    lum1 = relative_luminance(foreground)
+    lum2 = relative_luminance(background)
+    lighter = max(lum1, lum2)
+    darker = min(lum1, lum2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def build_brand_css(branding: OrgBranding) -> str:
+    """Build scoped CSS strictly from validated OrgBranding hex colours and fixed constants."""
+    primary = _require_hex_color(branding.primary_color, "primary_color")
+    accent = _require_hex_color(branding.accent_color, "accent_color")
+    background = _require_hex_color(branding.background_color, "background_color")
+    text = _require_hex_color(branding.text_color, "text_color")
+
+    return (
+        ":root {"
+        f" --brand-primary: {primary};"
+        f" --brand-accent: {accent};"
+        f" --brand-bg: {background};"
+        f" --brand-text: {text};"
+        " }\n"
+        ".stApp { background-color: var(--brand-bg); color: var(--brand-text); }\n"
+        ".brand-header {"
+        " display: flex; align-items: center; gap: 1rem;"
+        " background-color: var(--brand-primary); color: #FFFFFF;"
+        " border-bottom: 4px solid var(--brand-accent);"
+        " border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1rem;"
+        " box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }\n"
+        ".brand-header-logo { width: 56px; height: 56px; flex-shrink: 0; }\n"
+        ".brand-header-logo svg { width: 100%; height: 100%; display: block; }\n"
+        ".brand-header-text { min-width: 0; }\n"
+        ".brand-header-title {"
+        " font-size: 1.55rem; font-weight: 700; line-height: 1.2; margin: 0; color: #FFFFFF; }\n"
+        ".brand-header-tagline {"
+        " font-size: 0.95rem; font-weight: 400; margin: 0.25rem 0 0 0; color: #F1F5F9; }\n"
+        ".stFormSubmitButton button {"
+        " background-color: var(--brand-primary); color: #FFFFFF;"
+        " border: 2px solid var(--brand-primary); border-radius: 8px; font-weight: 600; }\n"
+        ".stFormSubmitButton button:hover {"
+        " background-color: var(--brand-primary); border-color: var(--brand-accent); color: #FFFFFF; }\n"
+        ".st-key-triage_result_card {"
+        " background-color: #FFFFFF; color: var(--brand-text);"
+        " border-left: 5px solid var(--brand-accent); border-radius: 10px;"
+        " padding: 0.75rem 1rem; }\n"
+        ".st-key-banner_security {"
+        f" background-color: {SECURITY_BANNER_BG}; color: {SECURITY_BANNER_TEXT_COLOR};"
+        f" border-left: 6px solid {SECURITY_BANNER_BORDER};"
+        " border-radius: 8px; padding: 0.6rem 0.9rem; font-weight: 700; margin-bottom: 0.5rem; }\n"
+        ".st-key-banner_escalated {"
+        f" background-color: {ESCALATED_BANNER_BG}; color: {ESCALATED_BANNER_TEXT_COLOR};"
+        f" border-left: 6px solid {ESCALATED_BANNER_BORDER};"
+        " border-radius: 8px; padding: 0.6rem 0.9rem; font-weight: 700; margin-bottom: 0.5rem; }\n"
+        ".st-key-banner_injection {"
+        f" background-color: {SECURITY_BANNER_BG}; color: {SECURITY_BANNER_TEXT_COLOR};"
+        f" border-left: 6px solid {SECURITY_BANNER_BORDER};"
+        " border-radius: 8px; padding: 0.6rem 0.9rem; font-weight: 700; margin-bottom: 0.5rem; }\n"
+        ".st-key-banner_mode {"
+        f" background-color: {MODE_BANNER_BG}; color: {MODE_BANNER_TEXT_COLOR};"
+        " border-left: 5px solid var(--brand-primary);"
+        " border-radius: 8px; padding: 0.45rem 0.8rem; margin-bottom: 0.65rem; }\n"
+        ".st-key-quota_card {"
+        " background-color: #FFFFFF; color: var(--brand-text);"
+        " border-left: 4px solid var(--brand-accent);"
+        " border-radius: 8px; padding: 0.55rem 0.75rem; }\n"
+        ".st-key-app_footer {"
+        " margin-top: 1.5rem; padding-top: 0.75rem;"
+        " border-top: 2px solid var(--brand-accent);"
+        " color: var(--brand-text); opacity: 0.85; }\n"
+        "@media (max-width: 640px) {"
+        " .brand-header { flex-direction: column; align-items: flex-start; padding: 0.85rem; gap: 0.6rem; }"
+        " .brand-header-logo { width: 44px; height: 44px; }"
+        " .brand-header-title { font-size: 1.25rem; }"
+        " .brand-header-tagline { font-size: 0.88rem; }"
+        " .st-key-triage_result_card { padding: 0.6rem 0.7rem; }"
+        " }"
+    )
+
+
+def load_logo_svg(
+    branding: OrgBranding,
+    *,
+    assets_dir: Path = DEFAULT_ASSETS_DIR,
+) -> str:
+    """Load and sanity-check a validated local SVG logo strictly inside assets_dir."""
+    logo_rel = Path(branding.logo_path)
+    if logo_rel.is_absolute():
+        raise ValueError("Logo path must be relative inside the assets folder.")
+
+    resolved_assets = Path(assets_dir).resolve()
+    resolved_logo = (resolved_assets.parent / logo_rel).resolve()
+    if not resolved_logo.is_relative_to(resolved_assets):
+        raise ValueError("Logo path escapes the assets folder.")
+    if resolved_logo.suffix.lower() != ".svg":
+        raise ValueError("Logo file must have a .svg extension.")
+    if not resolved_logo.is_file():
+        raise ValueError(f"Logo file not found: {resolved_logo}")
+
+    svg_text = resolved_logo.read_text(encoding="utf-8").strip()
+    lowered = svg_text.lower()
+    if not lowered.startswith("<svg") or not lowered.endswith("</svg>"):
+        raise ValueError("Logo file does not contain a valid standalone SVG element.")
+    if _UNSAFE_SVG_PATTERN.search(svg_text):
+        raise ValueError("Logo SVG contains disallowed active or external elements.")
+    return svg_text
+
+
+def build_brand_html(
+    config: OrgConfig,
+    *,
+    assets_dir: Path = DEFAULT_ASSETS_DIR,
+) -> str:
+    """Build the single trusted HTML block (CSS + header with inlined SVG) for an org."""
+    css = build_brand_css(config.branding)
+    svg = load_logo_svg(config.branding, assets_dir=assets_dir)
+    safe_name = html.escape(config.display_name, quote=True)
+    safe_tagline = html.escape(config.branding.tagline, quote=True)
+    return (
+        f"<style>{css}</style>"
+        '<header class="brand-header">'
+        f'<div class="brand-header-logo" aria-hidden="true">{svg}</div>'
+        '<div class="brand-header-text">'
+        f'<h1 class="brand-header-title">{safe_name}</h1>'
+        f'<p class="brand-header-tagline">{safe_tagline}</p>'
+        "</div>"
+        "</header>"
+    )
+
+
 def _build_status_banner(is_security: bool, escalated: bool) -> tuple[str | None, str]:
     """Build an accessible banner with explicit text labels (not colour alone)."""
-    if is_security and escalated:
-        return "SECURITY & ESCALATED - Flagged for urgent IT review.", "error"
     if is_security:
-        return "SECURITY - Urgent IT review required.", "error"
+        return SECURITY_BANNER_TEXT, "error"
     if escalated:
-        return "ESCALATED - Flagged for IT review.", "warning"
+        return ESCALATED_BANNER_TEXT, "warning"
     return None, "none"
 
 
@@ -339,6 +547,10 @@ def format_outcome_for_display(
     model_used_label = result.model_used if result.model_used else NO_MODEL_USED_LABEL
     banner_text, banner_kind = _build_status_banner(is_security, outcome.escalated)
     injection_notice = INJECTION_NOTICE_TEXT if result.injection_detected else None
+    priority_label, priority_color, priority_icon = PRIORITY_BADGE_MAP.get(
+        result.priority,
+        (f"Priority: {result.priority.upper()}", "gray", ":material/flag:"),
+    )
 
     escalation_rel_path: str | None = None
     draft_text: str | None = None
@@ -353,6 +565,9 @@ def format_outcome_for_display(
         category=result.category,
         category_label=CATEGORY_LABELS.get(result.category, result.category),
         priority=result.priority,
+        priority_label=priority_label,
+        priority_color=priority_color,
+        priority_icon=priority_icon,
         confidence=result.confidence,
         summary=result.summary,
         first_steps=tuple(result.first_steps),

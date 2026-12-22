@@ -17,6 +17,7 @@ approval, then commit to git before the next one.
 | 9 | CLI chat: pick org, type tickets, see results | Manual run + tests | Done |
 | 10 | Evaluation script + 15 labelled tickets | Prints category and priority accuracy | Done |
 | 11 | Streamlit page reusing triage core | Page runs locally | Done |
+| — | Polish: per-org branding, SVG logos, responsive layout, contrast & security tests | Unit + AppTest pass | Done |
 | 12 | README: setup, design, eval results, known limits, security note | Reviewed | Pending |
 
 ## Working rules

@@ -16,3 +16,12 @@ it_contact_email: ags-it-support@example.com
 database_path: data/tickets.db
 outbox_dir: outbox
 max_kb_matches: 3
+
+# Original fictional branding for the demo web page (not official colours or logos).
+branding:
+  primary_color: "#1B5E3A"
+  accent_color: "#E06D1F"
+  background_color: "#F6F9F6"
+  text_color: "#16261D"
+  tagline: "Startup hub and office IT helpdesk demo"
+  logo_path: "assets/logos/ags.svg"

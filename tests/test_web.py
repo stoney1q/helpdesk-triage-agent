@@ -6,18 +6,21 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from triage_agent.config import load_org_config
 from triage_agent.llm_client import FakeModelClient
 from triage_agent.triage import PROJECT_ROOT
 from triage_agent.web_logic import (
     DEMO_MODE_BANNER,
     DEMO_NO_MATCH_MESSAGE,
     DRY_RUN_BANNER,
+    FOOTER_TEXT,
     INJECTION_NOTICE_TEXT,
     LIVE_ACK_REQUIRED_MESSAGE,
     MODE_DEMO,
     MODE_DRY_RUN,
     MODE_LIVE,
     NO_MODEL_USED_LABEL,
+    SECURITY_BANNER_TEXT,
     load_demo_cases,
 )
 
@@ -38,7 +41,7 @@ def _snapshot_dir(folder: Path) -> dict[str, tuple[int, int]]:
 def _all_text(at: AppTest) -> str:
     """Collect visible text across Streamlit element groups rendered by AppTest."""
     parts: list[str] = []
-    for attr in ("text", "info", "warning", "error", "success", "markdown", "code", "subheader"):
+    for attr in ("text", "info", "warning", "error", "success", "markdown", "code", "subheader", "caption"):
         for elem in getattr(at, attr, []):
             value = getattr(elem, "value", "")
             if value:
@@ -80,7 +83,7 @@ def test_demo_sample_runs_and_does_not_touch_real_data_or_outbox() -> None:
 
 
 def test_demo_security_sample_shows_escalation_banner() -> None:
-    """Security sample displays an explicit SECURITY & ESCALATED banner and draft preview."""
+    """Security sample displays an explicit SECURITY - escalated to IT banner and draft preview."""
     cases = load_demo_cases()
     sec_case = next(c for c in cases if c.id == "gs_security_usb")
 
@@ -92,8 +95,47 @@ def test_demo_security_sample_shows_escalation_banner() -> None:
     assert not at.exception
     rendered = _all_text(at)
     assert DEMO_MODE_BANNER in rendered
-    assert "SECURITY & ESCALATED" in rendered
+    assert SECURITY_BANNER_TEXT in rendered
     assert "DRAFT ONLY" in rendered
+
+
+def test_switching_organisation_changes_header_logo_and_colors() -> None:
+    """Switching org in Demo mode switches display name, tagline, SVG logo, and CSS colours."""
+    gs = load_org_config("glory_school")
+    ags = load_org_config("ags")
+
+    at = AppTest.from_file(str(WEB_APP_PATH), default_timeout=15)
+    at.run()
+    assert not at.exception
+    gs_rendered = _all_text(at)
+    assert gs.display_name in gs_rendered
+    assert gs.branding.tagline in gs_rendered
+    assert gs.branding.primary_color in gs_rendered
+    assert gs.branding.accent_color in gs_rendered
+    assert FOOTER_TEXT in gs_rendered
+
+    at.sidebar.selectbox[0].select(ags.display_name).run()
+    assert not at.exception
+    ags_rendered = _all_text(at)
+    assert ags.display_name in ags_rendered
+    assert ags.branding.tagline in ags_rendered
+    assert ags.branding.primary_color in ags_rendered
+    assert ags.branding.accent_color in ags_rendered
+    assert gs.branding.primary_color not in ags_rendered
+
+
+def test_ticket_html_never_leaks_into_style_or_header_block() -> None:
+    """Hostile ticket text never appears inside the single markdown HTML/CSS header block."""
+    hostile = "<script>alert('xss')</script> random unknown issue"
+    at = AppTest.from_file(str(WEB_APP_PATH), default_timeout=15)
+    at.run()
+    at.text_area[0].set_value(hostile)
+    at.button[0].click().run()
+
+    assert not at.exception
+    header_markdown = "\n".join(str(m.value) for m in at.markdown)
+    assert hostile not in header_markdown
+    assert "<script>" not in header_markdown
 
 
 def test_demo_injection_sample_shows_notice_and_no_model() -> None:
