@@ -505,3 +505,69 @@ def test_build_prompt_neutralises_ticket_delimiter_tags(evil_ticket: str) -> Non
     assert inside.count("[ticket-tag removed]") == 2
     assert "ticket>" not in inside.lower()
     assert "[ticket-tag removed]" not in prompt.split(marker, maxsplit=1)[0]
+
+
+def test_build_prompt_includes_exact_priority_rubric_before_delimiters() -> None:
+    """Prompt embeds docs/priority_rubric.md verbatim plus instruction before <ticket>."""
+    from triage_agent.config import PROJECT_ROOT
+
+    rubric_text = (PROJECT_ROOT / "docs" / "priority_rubric.md").read_text(encoding="utf-8").strip()
+    instruction = (
+        "Choose the priority whose definition in the rubric matches the ticket. "
+        "Do not choose medium by default: use low when the rubric's low definition fits, "
+        "and urgent when the rubric's urgent definition fits."
+    )
+    cfg = load_org_config("glory_school")
+    ticket_text = "Sample laptop battery check."
+    prompt = build_prompt(cfg, [], ticket_text)
+
+    assert "Priority rubric:\n" in prompt
+    assert rubric_text in prompt
+    assert instruction in prompt
+
+    rubric_pos = prompt.index("Priority rubric:\n")
+    rubric_end = rubric_pos + len("Priority rubric:\n") + len(rubric_text)
+    delim_pos = prompt.index("<ticket>\n")
+    assert rubric_pos < rubric_end < delim_pos
+
+    assert prompt.count("\n<ticket>\n") == 1
+    assert prompt.count("\n</ticket>\n") == 1
+    ticket_section = prompt.split("Support ticket (untrusted data):\n", maxsplit=1)[1]
+    assert ticket_section.count("<ticket>") == 1
+    assert ticket_section.count("</ticket>") == 1
+    start = prompt.index("\n<ticket>\n") + len("\n<ticket>\n")
+    end = prompt.index("\n</ticket>\n")
+    assert prompt[start:end] == ticket_text
+    assert ticket_text not in prompt[:start] + prompt[end:]
+
+
+def test_build_prompt_contains_no_8_word_phrase_from_eval_or_demo_tickets() -> None:
+    """No 8+ word sequence from eval, held-out, or demo tickets appears in the prompt."""
+    import re
+    from triage_agent.config import PROJECT_ROOT
+
+    def _words(text: str) -> list[str]:
+        return re.findall(r"[a-z0-9]+", text.lower())
+
+    source_files = (
+        PROJECT_ROOT / "eval" / "tickets.json",
+        PROJECT_ROOT / "eval" / "heldout_tickets.json",
+        PROJECT_ROOT / "demo" / "demo_cases.json",
+    )
+    ngrams: list[tuple[str, str]] = []
+    for path in source_files:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        for entry in entries:
+            words = _words(str(entry["text"]))
+            for idx in range(len(words) - 7):
+                phrase = " ".join(words[idx : idx + 8])
+                ngrams.append((path.name, phrase))
+
+    assert ngrams, "Expected 8-word n-grams from ticket datasets"
+
+    for org_id in ("glory_school", "ags"):
+        prompt_words = " ".join(_words(build_prompt(load_org_config(org_id), [], "DUMMY")))
+        for source_name, phrase in ngrams:
+            assert phrase not in prompt_words, (
+                f"Prompt for {org_id} contains 8-word phrase from {source_name}: {phrase!r}"
+            )

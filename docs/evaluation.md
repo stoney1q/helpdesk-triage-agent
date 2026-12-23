@@ -31,3 +31,21 @@ This project includes a small labelled evaluation set in `eval/tickets.json`
   tuning and regression checks).
 - The score on `eval/heldout_tickets.json` is the honest number to quote for
   how well the triage agent generalises to unseen tickets.
+
+## Prompt v2
+
+- **What changed:** `build_prompt()` in `src/triage_agent/llm_client.py` now
+  loads the full text of `docs/priority_rubric.md` directly and inserts it in a
+  `Priority rubric:` section before the reference guides and `<ticket>`
+  delimiters, followed by the instruction: *"Choose the priority whose
+  definition in the rubric matches the ticket. Do not choose medium by default:
+  use low when the rubric's low definition fits, and urgent when the rubric's
+  urgent definition fits."*
+- **Prompt fingerprints:**
+  - v1 (old): `8e4e112335ff`
+  - v2 (new): `a41ec81c8693`
+- **Honest tuning disclosure:** v2 was written **after** inspecting v1 results
+  on both `eval/tickets.json` (15 tickets) and `eval/heldout_tickets.json`
+  (10 tickets). Both sets were used while deciding to make this change, so any
+  v2 held-out score must be reported as **"after tuning"** rather than an
+  independent unseen test.
