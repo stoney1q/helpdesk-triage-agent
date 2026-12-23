@@ -1,8 +1,9 @@
-"""Evaluate the helpdesk triage agent against the 15 labelled tickets in eval/tickets.json.
+"""Evaluate the helpdesk triage agent against labelled tickets (default: eval/tickets.json).
 
 Supports --plan (no calls, no writes), --fake (offline plumbing check, no writes),
---model NAME (pins to one model with no fallback), --resume (continues an earlier
-saved run for the same model), --results-dir, and --interval.
+--model NAME (pins to one model with no fallback), --tickets PATH, --label NAME,
+--resume (continues an earlier saved run matching model, label, tickets sha256,
+and prompt fingerprint), --results-dir, and --interval.
 
 Run from the repository root with:
     .\\.venv\\Scripts\\python.exe scripts\\evaluate.py --plan
@@ -12,6 +13,7 @@ Run from the repository root with:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -23,8 +25,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from triage_agent.config import ConfigError, load_org_config
-from triage_agent.llm_client import FakeModelClient, ModelClient, ModelUnavailableError
+from triage_agent.config import SUPPORTED_ORGS, ConfigError, load_org_config
+from triage_agent.llm_client import (
+    FakeModelClient,
+    ModelClient,
+    ModelUnavailableError,
+    build_prompt,
+)
 from triage_agent.rules import screen_ticket
 from triage_agent.triage import triage_ticket
 
@@ -47,8 +54,34 @@ class EvalTicket:
 
 
 def _safe_filename_part(name: str) -> str:
-    """Sanitise a model name for safe use in a results filename."""
+    """Sanitise a model or label name for safe use in a results filename."""
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "model"
+
+
+def compute_tickets_sha256(path: Path) -> str:
+    """Return the SHA-256 hex digest of the raw tickets file bytes."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def compute_prompt_fingerprint() -> str:
+    """Return the first 12 hex chars of sha256(build_prompt(first_org, (), 'FINGERPRINT'))."""
+    sample_org = load_org_config(SUPPORTED_ORGS[0])
+    prompt_text = build_prompt(sample_org, (), "FINGERPRINT")
+    return hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()[:12]
+
+
+def _display_label(label: str) -> str:
+    """Return a human-readable label string for plan and report output."""
+    return label if label else "(none)"
+
+
+def _results_filename(model_name: str, label: str, run_date: str) -> str:
+    """Build the results JSON filename with optional label segment."""
+    safe_model = _safe_filename_part(model_name)
+    if label:
+        safe_label = _safe_filename_part(label)
+        return f"{safe_model}-{safe_label}-{run_date}.json"
+    return f"{safe_model}-{run_date}.json"
 
 
 def _get_git_commit() -> str:
@@ -115,12 +148,21 @@ def _format_plan(
     model_name: str,
     interval: float,
     output_fn: Callable[[str], None],
+    *,
+    label: str = "",
+    tickets_file: str = "",
+    prompt_fingerprint: str = "",
 ) -> int:
     """Print the evaluation plan and return how many tickets will need a model call."""
     prescreened_ids: list[int] = []
     model_needed_count = 0
 
     output_fn(f"Evaluation plan for model: {model_name}")
+    output_fn(f"Label: {_display_label(label)}")
+    if tickets_file:
+        output_fn(f"Tickets file: {tickets_file}")
+    if prompt_fingerprint:
+        output_fn(f"Prompt fingerprint: {prompt_fingerprint}")
     output_fn(f"Total tickets: {len(tickets)}")
     for ticket in tickets:
         verdict = screen_ticket(ticket.text)
@@ -197,16 +239,32 @@ def _write_results_file(
     run_date: str,
     git_commit: str,
     records: list[dict[str, Any]],
+    label: str = "",
+    tickets_file: str = "",
+    tickets_sha256: str = "",
+    prompt_fingerprint: str = "",
 ) -> None:
     """Persist the current evaluation results JSON file immediately."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "model": model_name,
         "date": run_date,
         "git_commit": git_commit,
-        "tickets": records,
-        "summary": compute_summary(records),
     }
+    if label:
+        payload["label"] = label
+        payload["tickets_file"] = tickets_file
+        payload["tickets_sha256"] = tickets_sha256
+        payload["prompt_fingerprint"] = prompt_fingerprint
+    else:
+        if tickets_file:
+            payload["tickets_file"] = tickets_file
+        if tickets_sha256:
+            payload["tickets_sha256"] = tickets_sha256
+        if prompt_fingerprint:
+            payload["prompt_fingerprint"] = prompt_fingerprint
+    payload["tickets"] = records
+    payload["summary"] = compute_summary(records)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
@@ -223,8 +281,17 @@ def _print_report(
     output_fn: Callable[[str], None],
     *,
     is_fake: bool = False,
+    label: str = "",
+    tickets_file: str = "",
+    prompt_fingerprint: str = "",
 ) -> None:
     """Print per-ticket table, accuracy metrics, safety checks, and wrong tickets."""
+    output_fn("")
+    output_fn(f"Label: {_display_label(label)}")
+    if tickets_file:
+        output_fn(f"Tickets file: {tickets_file}")
+    if prompt_fingerprint:
+        output_fn(f"Prompt fingerprint: {prompt_fingerprint}")
     output_fn("")
     output_fn("ID  Org           Expected (cat/prio)        Actual (cat/prio)          Result")
     output_fn("--  ------------  -------------------------  -------------------------  ------")
@@ -366,6 +433,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Model name to evaluate (default: model_name from glory_school config).",
     )
     parser.add_argument(
+        "--tickets",
+        type=Path,
+        default=DEFAULT_TICKETS_PATH,
+        help="Path to the labelled tickets JSON file (default: eval/tickets.json).",
+    )
+    parser.add_argument(
+        "--label",
+        default="",
+        help="Optional run label included in the results filename and metadata.",
+    )
+    parser.add_argument(
         "--fake",
         action="store_true",
         help="Run with a fake model to check plumbing only (writes no results file).",
@@ -395,39 +473,99 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _find_newest_resume_file(results_dir: Path, selected_model: str) -> Path | None:
-    """Return the newest results JSON file for selected_model across any date, or None."""
+def _resume_name_pattern(selected_model: str, label: str) -> re.Pattern[str]:
+    """Match results filenames for exactly (selected_model, label) across any date."""
+    safe_model = re.escape(_safe_filename_part(selected_model))
+    if label:
+        safe_label = re.escape(_safe_filename_part(label))
+        return re.compile(rf"\A{safe_model}-{safe_label}-(\d{{4}}-\d{{2}}-\d{{2}})\.json\Z")
+    return re.compile(rf"\A{safe_model}-(\d{{4}}-\d{{2}}-\d{{2}})\.json\Z")
+
+
+def _find_newest_resume_file(
+    results_dir: Path,
+    selected_model: str,
+    label: str = "",
+) -> Path | None:
+    """Return the newest results JSON file for (selected_model, label) across any date."""
     if not results_dir.is_dir():
         return None
-    prefix = f"{_safe_filename_part(selected_model)}-"
-    candidates = [
-        path
-        for path in results_dir.glob("*.json")
-        if path.is_file() and path.name.startswith(prefix)
-    ]
+    name_pattern = _resume_name_pattern(selected_model, label)
+    candidates: list[tuple[tuple[str, float, str], Path]] = []
+    for path in results_dir.glob("*.json"):
+        if not path.is_file():
+            continue
+        match = name_pattern.match(path.name)
+        if not match:
+            continue
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        file_label = str(existing.get("label") or "")
+        if file_label != label:
+            continue
+        candidates.append(((match.group(1), path.stat().st_mtime, path.name), path))
+
     if not candidates:
         return None
-
-    def _sort_key(path: Path) -> tuple[str, float, str]:
-        match = _DATE_SUFFIX_PATTERN.search(path.name)
-        file_date = match.group(1) if match else ""
-        return (file_date, path.stat().st_mtime, path.name)
-
-    return max(candidates, key=_sort_key)
+    return max(candidates, key=lambda item: item[0])[1]
 
 
 def _load_resume_state(
     results_path: Path,
     selected_model: str,
     output_fn: Callable[[str], None],
+    *,
+    label: str = "",
+    tickets_sha256: str = "",
+    prompt_fingerprint: str = "",
 ) -> tuple[bool, list[dict[str, Any]], set[int], str]:
-    """Load prior results for --resume and refuse if the file belongs to a different model."""
+    """Load prior results for --resume and refuse if model, label, tickets sha, or fingerprint differ."""
     existing = json.loads(results_path.read_text(encoding="utf-8"))
     file_model = existing.get("model")
     if file_model != selected_model:
         output_fn(
             f"Cannot resume '{results_path}': file records model '{file_model}', "
             f"but requested model is '{selected_model}'."
+        )
+        return False, [], set(), ""
+
+    file_label = str(existing.get("label") or "")
+    if file_label != label:
+        output_fn(
+            f"Cannot resume '{results_path}': file records label '{_display_label(file_label)}', "
+            f"but requested label is '{_display_label(label)}'."
+        )
+        return False, [], set(), ""
+
+    file_tickets_sha = existing.get("tickets_sha256")
+    if label:
+        if file_tickets_sha != tickets_sha256:
+            output_fn(
+                f"Cannot resume '{results_path}': tickets sha256 mismatch "
+                f"(file: {file_tickets_sha or 'missing'}, current: {tickets_sha256})."
+            )
+            return False, [], set(), ""
+    elif file_tickets_sha is not None and file_tickets_sha != tickets_sha256:
+        output_fn(
+            f"Cannot resume '{results_path}': tickets sha256 mismatch "
+            f"(file: {file_tickets_sha}, current: {tickets_sha256})."
+        )
+        return False, [], set(), ""
+
+    file_fingerprint = existing.get("prompt_fingerprint")
+    if label:
+        if file_fingerprint != prompt_fingerprint:
+            output_fn(
+                f"Cannot resume '{results_path}': prompt_fingerprint mismatch "
+                f"(file: {file_fingerprint or 'missing'}, current: {prompt_fingerprint})."
+            )
+            return False, [], set(), ""
+    elif file_fingerprint is not None and file_fingerprint != prompt_fingerprint:
+        output_fn(
+            f"Cannot resume '{results_path}': prompt_fingerprint mismatch "
+            f"(file: {file_fingerprint}, current: {prompt_fingerprint})."
         )
         return False, [], set(), ""
 
@@ -464,22 +602,35 @@ def main(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     today: str | None = None,
-    tickets_path: Path = DEFAULT_TICKETS_PATH,
+    tickets_path: Path | None = None,
 ) -> int:
     """Run the evaluation CLI and return an exit code."""
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    tickets = load_eval_tickets(tickets_path)
+    active_tickets_path = Path(tickets_path) if tickets_path is not None else Path(args.tickets)
+    label = str(args.label or "").strip()
+    tickets = load_eval_tickets(active_tickets_path)
+    tickets_file = active_tickets_path.name
+    tickets_sha256 = compute_tickets_sha256(active_tickets_path)
+    prompt_fingerprint = compute_prompt_fingerprint()
     default_model = load_org_config("glory_school").model_name
     model_name = args.model or default_model
 
     if args.plan:
-        _format_plan(tickets, model_name, args.interval, output_fn)
+        _format_plan(
+            tickets,
+            model_name,
+            args.interval,
+            output_fn,
+            label=label,
+            tickets_file=tickets_file,
+            prompt_fingerprint=prompt_fingerprint,
+        )
         return 0
 
     run_date = today or date.today().isoformat()
-    results_path = Path(args.results_dir) / f"{_safe_filename_part(model_name)}-{run_date}.json"
+    results_path = Path(args.results_dir) / _results_filename(model_name, label, run_date)
 
     records: list[dict[str, Any]] = []
     scored_ids: set[int] = set()
@@ -490,16 +641,21 @@ def main(
         active_client: ModelClient | None = _build_fake_client(tickets)
     else:
         if args.resume:
-            found_path = _find_newest_resume_file(Path(args.results_dir), model_name)
+            found_path = _find_newest_resume_file(Path(args.results_dir), model_name, label)
             if found_path is None:
                 output_fn(
                     f"No saved results file found for model '{model_name}' "
-                    f"in '{args.results_dir}'."
+                    f"and label '{_display_label(label)}' in '{args.results_dir}'."
                 )
                 return 1
             results_path = found_path
             ok, records, scored_ids, saved_date = _load_resume_state(
-                results_path, model_name, output_fn
+                results_path,
+                model_name,
+                output_fn,
+                label=label,
+                tickets_sha256=tickets_sha256,
+                prompt_fingerprint=prompt_fingerprint,
             )
             if not ok:
                 return 1
@@ -507,7 +663,15 @@ def main(
                 run_date = saved_date
             output_fn(f"Resuming results file: {results_path}")
         remaining_tickets = [t for t in tickets if t.id not in scored_ids]
-        needed_count = _format_plan(remaining_tickets, model_name, args.interval, output_fn)
+        needed_count = _format_plan(
+            remaining_tickets,
+            model_name,
+            args.interval,
+            output_fn,
+            label=label,
+            tickets_file=tickets_file,
+            prompt_fingerprint=prompt_fingerprint,
+        )
         prompt_text = (
             f"This will use up to {needed_count} requests of the free quota "
             f"for model {model_name}. Continue? (y/N) "
@@ -558,6 +722,10 @@ def main(
                     run_date=run_date,
                     git_commit=git_commit,
                     records=records,
+                    label=label,
+                    tickets_file=tickets_file,
+                    tickets_sha256=tickets_sha256,
+                    prompt_fingerprint=prompt_fingerprint,
                 )
 
             if record["not_scored"] and _is_busy_or_rate_limited(record["not_scored_reason"]):
@@ -571,10 +739,25 @@ def main(
                     f"Stopped at ticket #{ticket.id} ({detail}). "
                     f"Progress saved to {results_path}. Run again with --resume later."
                 )
-                _print_report(records, compute_summary(records), output_fn)
+                _print_report(
+                    records,
+                    compute_summary(records),
+                    output_fn,
+                    label=label,
+                    tickets_file=tickets_file,
+                    prompt_fingerprint=prompt_fingerprint,
+                )
                 return 1
 
-    _print_report(records, compute_summary(records), output_fn, is_fake=args.fake)
+    _print_report(
+        records,
+        compute_summary(records),
+        output_fn,
+        is_fake=args.fake,
+        label=label,
+        tickets_file=tickets_file,
+        prompt_fingerprint=prompt_fingerprint,
+    )
     if args.fake:
         output_fn(FAKE_MODE_BANNER)
     else:

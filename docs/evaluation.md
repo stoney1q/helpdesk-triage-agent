@@ -20,3 +20,14 @@ This project includes a small labelled evaluation set in `eval/tickets.json`
 - **Track changes honestly:** If you edit prompts, guides, or rules after
   looking at evaluation results, record that as a change and re-run as a new
   measurement — never present a tuned re-run as the original first score.
+
+## Held-out set
+
+- `eval/heldout_tickets.json` contains 10 fresh tickets (IDs `101`–`110`, 5 per
+  organisation) written and labelled by the same person who wrote
+  `docs/priority_rubric.md`, **before any prompt change**.
+- Once the first prompt change is made using the original 15 tickets in
+  `eval/tickets.json`, those 15 tickets become a **development set** (for
+  tuning and regression checks).
+- The score on `eval/heldout_tickets.json` is the honest number to quote for
+  how well the triage agent generalises to unseen tickets.

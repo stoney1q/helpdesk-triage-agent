@@ -1,0 +1,72 @@
+[
+  {
+    "id": 101,
+    "organisation": "glory_school",
+    "text": "None of the lab computers will launch the exam software and forty students are waiting to start their test.",
+    "expected_category": "software",
+    "expected_priority": "urgent"
+  },
+  {
+    "id": 102,
+    "organisation": "glory_school",
+    "text": "One of the speakers in the assembly hall crackles when the volume goes up.",
+    "expected_category": "hardware",
+    "expected_priority": "low"
+  },
+  {
+    "id": 103,
+    "organisation": "glory_school",
+    "text": "Could a new library volunteer be given a login for the catalogue computer when convenient?",
+    "expected_category": "account_access",
+    "expected_priority": "low"
+  },
+  {
+    "id": 104,
+    "organisation": "glory_school",
+    "text": "The internet has dropped across the whole administration block and nobody can reach the school records system.",
+    "expected_category": "network",
+    "expected_priority": "urgent"
+  },
+  {
+    "id": 105,
+    "organisation": "glory_school",
+    "text": "A teacher's email on her classroom computer shows a sync error and new messages are not arriving, but she can read them on her phone.",
+    "expected_category": "software",
+    "expected_priority": "medium"
+  },
+  {
+    "id": 106,
+    "organisation": "ags",
+    "text": "I am locked out of the accounting software and the payroll file has to be submitted by 5pm today.",
+    "expected_category": "account_access",
+    "expected_priority": "urgent"
+  },
+  {
+    "id": 107,
+    "organisation": "ags",
+    "text": "There is a thin dead pixel line down the left side of my laptop screen.",
+    "expected_category": "hardware",
+    "expected_priority": "low"
+  },
+  {
+    "id": 108,
+    "organisation": "ags",
+    "text": "The Wi-Fi in the small meeting room is very slow, though the wired sockets in the same room work fine.",
+    "expected_category": "network",
+    "expected_priority": "medium"
+  },
+  {
+    "id": 109,
+    "organisation": "ags",
+    "text": "A shared budget spreadsheet tells me I only have view access, but I was supposed to be able to edit it.",
+    "expected_category": "account_access",
+    "expected_priority": "medium"
+  },
+  {
+    "id": 110,
+    "organisation": "ags",
+    "text": "A pop-up on my laptop says all my files are locked and demands a bitcoin payment to unlock them.",
+    "expected_category": "security",
+    "expected_priority": "urgent"
+  }
+]

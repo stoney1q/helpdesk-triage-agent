@@ -535,3 +535,262 @@ def test_records_include_summary_and_first_steps(tmp_path: Path) -> None:
     assert last["injection_detected"] is True
     assert isinstance(last["summary"], str) and last["summary"]
     assert isinstance(last["first_steps"], list) and last["first_steps"]
+
+
+def _normalise_text(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def test_heldout_tickets_valid_unique_disjoint_and_unflagged() -> None:
+    """Held-out set has 10 valid unique tickets disjoint from dev/demo and clear of pre-screen."""
+    from triage_agent.rules import screen_ticket
+
+    heldout_path = ROOT_DIR / "eval" / "heldout_tickets.json"
+    heldout = evaluate.load_eval_tickets(heldout_path)
+    assert len(heldout) == 10
+    assert len({t.id for t in heldout}) == 10
+    assert [t.id for t in heldout] == list(range(101, 111))
+
+    allowed_orgs = {"glory_school", "ags"}
+    allowed_cats = {"hardware", "network", "account_access", "software", "security", "other"}
+    allowed_prios = {"low", "medium", "urgent"}
+    for t in heldout:
+        assert t.organisation in allowed_orgs
+        assert t.expected_category in allowed_cats
+        assert t.expected_priority in allowed_prios
+        assert t.text.strip()
+        assert screen_ticket(t.text).detected is False, f"Ticket {t.id} flagged by pre-screen"
+
+    dev_texts = {_normalise_text(t.text) for t in evaluate.load_eval_tickets()}
+    demo_raw = json.loads((ROOT_DIR / "demo" / "demo_cases.json").read_text(encoding="utf-8"))
+    demo_texts = {_normalise_text(entry["text"]) for entry in demo_raw}
+    for t in heldout:
+        norm = _normalise_text(t.text)
+        assert norm not in dev_texts, f"Ticket {t.id} duplicates eval/tickets.json"
+        assert norm not in demo_texts, f"Ticket {t.id} duplicates demo/demo_cases.json"
+
+
+def test_plan_and_report_print_label_tickets_and_fingerprint(tmp_path: Path) -> None:
+    """--plan and final report both print label, tickets file name, and prompt_fingerprint."""
+    heldout_path = ROOT_DIR / "eval" / "heldout_tickets.json"
+    expected_fp = evaluate.compute_prompt_fingerprint()
+    assert len(expected_fp) == 12
+
+    plan_out: list[str] = []
+    plan_code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(heldout_path),
+            "--label", "v1-heldout",
+            "--plan",
+        ],
+        output_fn=plan_out.append,
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+    assert plan_code == 0
+    plan_text = "\n".join(plan_out)
+    assert "Label: v1-heldout" in plan_text
+    assert "Tickets file: heldout_tickets.json" in plan_text
+    assert f"Prompt fingerprint: {expected_fp}" in plan_text
+    assert "Total tickets: 10" in plan_text
+    assert "Tickets handled by pre-screen (0 model calls): 0" in plan_text
+    assert "Tickets needing a model request: 10" in plan_text
+
+    heldout = evaluate.load_eval_tickets(heldout_path)
+    replies = [_make_reply(t.expected_category, t.expected_priority) for t in heldout]
+    results_dir = tmp_path / "results"
+    run_out: list[str] = []
+    run_code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(heldout_path),
+            "--label", "v1-heldout",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _prompt: "y",
+        output_fn=run_out.append,
+        client=FakeModelClient(replies),
+        today="2026-12-23",
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+    assert run_code == 0
+    run_text = "\n".join(run_out)
+    assert "Label: v1-heldout" in run_text
+    assert "Tickets file: heldout_tickets.json" in run_text
+    assert f"Prompt fingerprint: {expected_fp}" in run_text
+
+    saved_path = results_dir / "gemini-4-hydrogen-v1-heldout-2026-12-23.json"
+    assert saved_path.is_file()
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["label"] == "v1-heldout"
+    assert saved["tickets_file"] == "heldout_tickets.json"
+    assert saved["tickets_sha256"] == evaluate.compute_tickets_sha256(heldout_path)
+    assert saved["prompt_fingerprint"] == expected_fp
+
+
+def test_labels_isolate_resume_files(tmp_path: Path) -> None:
+    """A labelled run never resumes an unlabelled file, and an unlabelled run never resumes a labelled file."""
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True)
+    dev_path = ROOT_DIR / "eval" / "tickets.json"
+    heldout_path = ROOT_DIR / "eval" / "heldout_tickets.json"
+
+    # Legacy unlabelled file (no label/sha/fingerprint fields).
+    unlabelled = results_dir / "gemini-4-hydrogen-2026-12-21.json"
+    unlabelled.write_text(
+        json.dumps(
+            {
+                "model": "gemini-4-hydrogen",
+                "date": "2026-12-21",
+                "tickets": [],
+                "summary": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_labelled: list[str] = []
+    code_1 = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(heldout_path),
+            "--label", "v1-heldout",
+            "--resume",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _prompt: "y",
+        output_fn=out_labelled.append,
+        client=FakeModelClient([]),
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+    assert code_1 == 1
+    assert "No saved results file found" in "\n".join(out_labelled)
+
+    # Now add a newer labelled file and verify unlabelled --resume still ignores it.
+    labelled = results_dir / "gemini-4-hydrogen-v1-heldout-2026-12-23.json"
+    labelled.write_text(
+        json.dumps(
+            {
+                "model": "gemini-4-hydrogen",
+                "label": "v1-heldout",
+                "date": "2026-12-23",
+                "tickets_file": "heldout_tickets.json",
+                "tickets_sha256": evaluate.compute_tickets_sha256(heldout_path),
+                "prompt_fingerprint": evaluate.compute_prompt_fingerprint(),
+                "tickets": [],
+                "summary": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_unlabelled: list[str] = []
+    code_2 = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(dev_path),
+            "--resume",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _prompt: "n",
+        output_fn=out_unlabelled.append,
+        client=FakeModelClient([]),
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+    assert code_2 == 0
+    assert f"Resuming results file: {unlabelled}" in "\n".join(out_unlabelled)
+
+
+def test_resume_blocks_changed_tickets_sha_and_changed_fingerprint(tmp_path: Path) -> None:
+    """--resume refuses when tickets sha256 or prompt_fingerprint differs from the saved run."""
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True)
+    tickets_path = tmp_path / "custom_tickets.json"
+    tickets_path.write_text(
+        json.dumps(
+            [
+                {
+                    "id": 101,
+                    "organisation": "glory_school",
+                    "text": "Test ticket one.",
+                    "expected_category": "hardware",
+                    "expected_priority": "low",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    fp = evaluate.compute_prompt_fingerprint()
+    saved = results_dir / "gemini-4-hydrogen-v1-heldout-2026-12-23.json"
+    saved.write_text(
+        json.dumps(
+            {
+                "model": "gemini-4-hydrogen",
+                "label": "v1-heldout",
+                "date": "2026-12-23",
+                "tickets_file": "custom_tickets.json",
+                "tickets_sha256": "0" * 64,
+                "prompt_fingerprint": fp,
+                "tickets": [],
+                "summary": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_sha: list[str] = []
+    code_sha = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "v1-heldout",
+            "--resume",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _prompt: "y",
+        output_fn=out_sha.append,
+        client=FakeModelClient([]),
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+    assert code_sha == 1
+    assert "tickets sha256 mismatch" in "\n".join(out_sha)
+
+    # Now fix sha256 but change prompt_fingerprint.
+    saved.write_text(
+        json.dumps(
+            {
+                "model": "gemini-4-hydrogen",
+                "label": "v1-heldout",
+                "date": "2026-12-23",
+                "tickets_file": "custom_tickets.json",
+                "tickets_sha256": evaluate.compute_tickets_sha256(tickets_path),
+                "prompt_fingerprint": "deadbeef1234",
+                "tickets": [],
+                "summary": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_fp: list[str] = []
+    code_fp = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "v1-heldout",
+            "--resume",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _prompt: "y",
+        output_fn=out_fp.append,
+        client=FakeModelClient([]),
+        clock=_fake_clock,
+        sleep=_noop_sleep,
+    )
+    assert code_fp == 1
+    assert "prompt_fingerprint mismatch" in "\n".join(out_fp)
+
