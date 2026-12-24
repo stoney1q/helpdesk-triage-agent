@@ -794,3 +794,378 @@ def test_resume_blocks_changed_tickets_sha_and_changed_fingerprint(tmp_path: Pat
     assert code_fp == 1
     assert "prompt_fingerprint mismatch" in "\n".join(out_fp)
 
+
+def _write_mini_tickets(path: Path, count: int = 2) -> list[evaluate.EvalTicket]:
+    entries = [
+        {
+            "id": 100 + i,
+            "organisation": "glory_school" if i % 2 else "ags",
+            "text": f"Mini ticket number {i} has a display fault.",
+            "expected_category": "hardware",
+            "expected_priority": "low",
+        }
+        for i in range(1, count + 1)
+    ]
+    path.write_text(json.dumps(entries), encoding="utf-8")
+    return evaluate.load_eval_tickets(path)
+
+
+def test_patience_overload_then_success(tmp_path: Path) -> None:
+    """Overload waits 60s then succeeds on retry with retries_used recorded."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=1)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    fake = FakeModelClient([
+        ModelOverloadedError("503"),
+        _make_reply("hardware", "low"),
+    ])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-test",
+            "--patience", "3",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 0
+    assert sleeps == [60]
+    joined = "\n".join(outputs)
+    assert "Ticket 101 overloaded, waiting 60s, retry 1 of 3" in joined
+    assert "Total real attempts: 2" in joined
+    saved = json.loads((results_dir / "gemini-4-hydrogen-pat-test-2026-12-24.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["not_scored"] is False
+    assert saved["tickets"][0]["retries_used"] == 1
+    assert saved["summary"]["scored_count"] == 1
+
+
+def test_patience_overload_exhausts_60_120_240_then_stops_and_saves(tmp_path: Path) -> None:
+    """Overload every attempt waits exactly 60, 120, 240s, then stops and saves."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=1)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    fake = FakeModelClient([
+        ModelOverloadedError("503"),
+        ModelOverloadedError("503"),
+        ModelOverloadedError("503"),
+        ModelOverloadedError("503"),
+    ])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-ov",
+            "--patience", "3",
+            "--max-attempts", "10",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 1
+    assert sleeps == [60, 120, 240]
+    joined = "\n".join(outputs)
+    assert "Ticket 101 overloaded, waiting 60s, retry 1 of 3" in joined
+    assert "Ticket 101 overloaded, waiting 120s, retry 2 of 3" in joined
+    assert "Ticket 101 overloaded, waiting 240s, retry 3 of 3" in joined
+    assert "Stopped at ticket #101" in joined
+    assert "Total real attempts: 4" in joined
+    saved = json.loads((results_dir / "gemini-4-hydrogen-pat-ov-2026-12-24.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["not_scored"] is True
+    assert saved["tickets"][0]["not_scored_reason"] == "overloaded"
+    assert saved["tickets"][0]["retries_used"] == 3
+
+
+def test_patience_rate_limit_then_success(tmp_path: Path) -> None:
+    """Rate limit waits 65s and succeeds on single retry."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=1)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    fake = FakeModelClient([
+        RateLimitError("429"),
+        _make_reply("hardware", "low"),
+    ])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-rl",
+            "--patience", "3",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 0
+    assert sleeps == [65]
+    assert "Ticket 101 rate_limited, waiting 65s, retry 1 of 1" in "\n".join(outputs)
+    assert "Total real attempts: 2" in "\n".join(outputs)
+    saved = json.loads((results_dir / "gemini-4-hydrogen-pat-rl-2026-12-24.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["retries_used"] == 1
+
+
+def test_patience_rate_limit_twice_stops_after_one_retry(tmp_path: Path) -> None:
+    """Two rate limits wait 65s once then stop (do not keep retrying)."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=1)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    fake = FakeModelClient([
+        RateLimitError("429"),
+        RateLimitError("429"),
+        _make_reply("hardware", "low"),
+    ])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-rl2",
+            "--patience", "3",
+            "--max-attempts", "10",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 1
+    assert sleeps == [65]
+    assert len(fake.calls) == 2
+    assert "Stopped at ticket #101" in "\n".join(outputs)
+    assert "Total real attempts: 2" in "\n".join(outputs)
+    saved = json.loads((results_dir / "gemini-4-hydrogen-pat-rl2-2026-12-24.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["not_scored_reason"] == "rate_limited"
+    assert saved["tickets"][0]["retries_used"] == 1
+
+
+def test_patience_max_attempts_cap_stops_and_saves(tmp_path: Path) -> None:
+    """Default max-attempts cap (2x tickets needing a model) stops and saves progress."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=2)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    # Default max_attempts = 2 * 2 = 4; all attempts overload so stop after 4 attempts (3 waits).
+    fake = FakeModelClient([ModelOverloadedError("503")] * 6)
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-cap",
+            "--patience", "5",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 1
+    assert len(fake.calls) == 4
+    assert sleeps == [60, 120, 240]
+    joined = "\n".join(outputs)
+    assert "max attempts 4 reached" in joined
+    assert "Total real attempts: 4" in joined
+    saved = json.loads((results_dir / "gemini-4-hydrogen-pat-cap-2026-12-24.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["not_scored"] is True
+    assert saved["tickets"][0]["retries_used"] == 3
+
+
+def test_patience_does_not_retry_invalid_output(tmp_path: Path) -> None:
+    """invalid_output is never retried by patience mode."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=1)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    # Two bad replies trigger triage_ticket's single internal JSON retry, then invalid_output.
+    fake = FakeModelClient(["{bad1", "{bad2", _make_reply("hardware", "low")])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-inv",
+            "--patience", "3",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 0
+    assert sleeps == []
+    assert len(fake.calls) == 2
+    saved = json.loads((results_dir / "gemini-4-hydrogen-pat-inv-2026-12-24.json").read_text(encoding="utf-8"))
+    assert saved["tickets"][0]["not_scored"] is True
+    assert saved["tickets"][0]["not_scored_reason"] == "invalid_output"
+    assert saved["tickets"][0]["retries_used"] == 0
+
+
+def test_patience_zero_matches_original_no_retry_behaviour(tmp_path: Path) -> None:
+    """Default --patience 0 does not wait or retry on overload."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=1)
+    results_dir = tmp_path / "results"
+    sleeps: list[float] = []
+    outputs: list[str] = []
+    fake = FakeModelClient([ModelOverloadedError("503"), _make_reply("hardware", "low")])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-zero",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=outputs.append,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 1
+    assert sleeps == []
+    assert len(fake.calls) == 1
+    assert "Total real attempts: 1" in "\n".join(outputs)
+
+
+def test_patience_resume_keeps_scored_tickets_and_handles_missing_retries_used(tmp_path: Path) -> None:
+    """Resuming a legacy file without retries_used keeps scored tickets intact."""
+    tickets_path = tmp_path / "mini.json"
+    _write_mini_tickets(tickets_path, count=2)
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True)
+    saved_path = results_dir / "gemini-4-hydrogen-pat-res-2026-12-24.json"
+    saved_path.write_text(
+        json.dumps(
+            {
+                "model": "gemini-4-hydrogen",
+                "label": "pat-res",
+                "date": "2026-12-24",
+                "tickets_file": "mini.json",
+                "tickets_sha256": evaluate.compute_tickets_sha256(tickets_path),
+                "prompt_fingerprint": evaluate.compute_prompt_fingerprint(),
+                "tickets": [
+                    {
+                        "id": 101,
+                        "organisation": "ags",
+                        "expected_category": "hardware",
+                        "actual_category": "hardware",
+                        "expected_priority": "low",
+                        "actual_priority": "low",
+                        "category_correct": True,
+                        "priority_correct": True,
+                        "both_correct": True,
+                        "confidence": "high",
+                        "needs_human": False,
+                        "escalated": False,
+                        "injection_detected": False,
+                        "rule_notes": [],
+                        "not_scored": False,
+                        "not_scored_reason": None,
+                        "used_model_request": True,
+                        # Intentionally omits retries_used to verify backward compatibility.
+                    },
+                    {
+                        "id": 102,
+                        "organisation": "glory_school",
+                        "expected_category": "hardware",
+                        "actual_category": "other",
+                        "expected_priority": "low",
+                        "actual_priority": "medium",
+                        "category_correct": None,
+                        "priority_correct": None,
+                        "both_correct": None,
+                        "confidence": "low",
+                        "needs_human": True,
+                        "escalated": True,
+                        "injection_detected": False,
+                        "rule_notes": ["model_fallback"],
+                        "not_scored": True,
+                        "not_scored_reason": "overloaded",
+                        "used_model_request": True,
+                    },
+                ],
+                "summary": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sleeps: list[float] = []
+    fake = FakeModelClient([
+        ModelOverloadedError("503"),
+        _make_reply("hardware", "low"),
+    ])
+
+    code = evaluate.main(
+        argv=[
+            "--model", "gemini-4-hydrogen",
+            "--tickets", str(tickets_path),
+            "--label", "pat-res",
+            "--resume",
+            "--patience", "3",
+            "--results-dir", str(results_dir),
+        ],
+        input_fn=lambda _p: "y",
+        output_fn=lambda _m: None,
+        client=fake,
+        clock=_fake_clock,
+        sleep=sleeps.append,
+        today="2026-12-24",
+    )
+
+    assert code == 0
+    assert sleeps == [60]
+    assert len(fake.calls) == 2
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["summary"]["scored_count"] == 2
+    assert saved["tickets"][0]["id"] == 101
+    assert "retries_used" not in saved["tickets"][0]
+    assert saved["tickets"][1]["id"] == 102
+    assert saved["tickets"][1]["retries_used"] == 1
+
+

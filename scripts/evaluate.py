@@ -353,6 +353,9 @@ _DATE_SUFFIX_PATTERN = re.compile(r"-(\d{4}-\d{2}-\d{2})\.json$")
 _STOP_NOT_SCORED_REASONS: frozenset[str] = frozenset(
     {"rate_limited", "overloaded", "rate_limited_and_overloaded"}
 )
+OVERLOAD_BASE_WAIT_SECONDS = 60
+RATE_LIMIT_WAIT_SECONDS = 65
+MAX_RATE_LIMIT_RETRIES = 1
 
 
 def _classify_not_scored_reason(attempts: Sequence[Any]) -> str:
@@ -380,7 +383,12 @@ def _format_attempt_outcomes(attempts: Sequence[Any]) -> str:
     )
 
 
-def _record_from_outcome(ticket: EvalTicket, outcome: Any) -> dict[str, Any]:
+def _record_from_outcome(
+    ticket: EvalTicket,
+    outcome: Any,
+    *,
+    retries_used: int = 0,
+) -> dict[str, Any]:
     """Convert a TriageOutcome into a JSON-serialisable evaluation record."""
     result = outcome.result
     attempts = tuple(getattr(outcome, "model_attempts", ()))
@@ -418,6 +426,7 @@ def _record_from_outcome(ticket: EvalTicket, outcome: Any) -> dict[str, Any]:
         "not_scored": is_not_scored,
         "not_scored_reason": not_scored_reason,
         "used_model_request": used_model,
+        "retries_used": retries_used,
     }
 
 
@@ -469,6 +478,20 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_INTERVAL_SECONDS,
         help="Minimum throttle interval in seconds between real calls (default: 13).",
+    )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=0,
+        help="Number of retries on temporary overload (60s, 120s, 240s...). "
+        "When > 0, also retries a single rate_limited once after 65s (default: 0).",
+    )
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=None,
+        help="Maximum total real model attempts across the run (default: unlimited when "
+        "--patience is 0; 2x tickets needing a model request when --patience > 0).",
     )
     return parser
 
@@ -610,6 +633,13 @@ def main(
 
     active_tickets_path = Path(tickets_path) if tickets_path is not None else Path(args.tickets)
     label = str(args.label or "").strip()
+    patience = int(args.patience)
+    if patience < 0:
+        output_fn(f"Invalid --patience value {patience}: must be >= 0.")
+        return 1
+    if args.max_attempts is not None and int(args.max_attempts) < 0:
+        output_fn(f"Invalid --max-attempts value {args.max_attempts}: must be >= 0.")
+        return 1
     tickets = load_eval_tickets(active_tickets_path)
     tickets_file = active_tickets_path.name
     tickets_sha256 = compute_tickets_sha256(active_tickets_path)
@@ -635,10 +665,12 @@ def main(
     records: list[dict[str, Any]] = []
     scored_ids: set[int] = set()
     git_commit = ""
+    needed_count = 0
 
     if args.fake:
         output_fn(FAKE_MODE_BANNER)
         active_client: ModelClient | None = _build_fake_client(tickets)
+        needed_count = sum(1 for t in tickets if not screen_ticket(t.text).detected)
     else:
         if args.resume:
             found_path = _find_newest_resume_file(Path(args.results_dir), model_name, label)
@@ -682,6 +714,16 @@ def main(
         git_commit = _get_git_commit()
         active_client = client
 
+    if args.max_attempts is not None:
+        max_attempts: int | None = int(args.max_attempts)
+    elif patience > 0:
+        max_attempts = 2 * needed_count
+    else:
+        max_attempts = None
+
+    total_real_attempts = 0
+    attempt_label = "Total fake attempts" if args.fake else "Total real attempts"
+
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_path = Path(tmp_dir)
         db_path = tmp_path / "eval.db"
@@ -691,52 +733,122 @@ def main(
             if ticket.id in scored_ids:
                 continue
 
-            try:
-                outcome = triage_ticket(
-                    ticket.organisation,
-                    ticket.text,
-                    client=active_client,
-                    clock=clock,
-                    sleep=sleep,
-                    db_path=db_path,
-                    outbox_dir=outbox_dir,
-                    model_override=model_name,
-                    min_interval_seconds=args.interval,
-                )
-            except ConfigError as exc:
-                output_fn(f"Configuration error on ticket #{ticket.id}: {exc}")
-                return 1
-            except ModelUnavailableError as exc:
-                if exc.is_config_error:
-                    output_fn(f"Configuration/auth error on ticket #{ticket.id}: {exc}")
+            is_prescreened = screen_ticket(ticket.text).detected
+            retries_used = 0
+            overloaded_retries = 0
+            rate_limit_retries = 0
+            stop_due_to_cap = False
+
+            while True:
+                if (
+                    not is_prescreened
+                    and max_attempts is not None
+                    and total_real_attempts >= max_attempts
+                ):
+                    stop_due_to_cap = True
+                    break
+
+                try:
+                    outcome = triage_ticket(
+                        ticket.organisation,
+                        ticket.text,
+                        client=active_client,
+                        clock=clock,
+                        sleep=sleep,
+                        db_path=db_path,
+                        outbox_dir=outbox_dir,
+                        model_override=model_name,
+                        min_interval_seconds=args.interval,
+                    )
+                except ConfigError as exc:
+                    output_fn(f"Configuration error on ticket #{ticket.id}: {exc}")
+                    output_fn(f"{attempt_label}: {total_real_attempts}")
                     return 1
-                raise
+                except ModelUnavailableError as exc:
+                    if exc.is_config_error:
+                        output_fn(f"Configuration/auth error on ticket #{ticket.id}: {exc}")
+                        output_fn(f"{attempt_label}: {total_real_attempts}")
+                        return 1
+                    raise
 
-            record = _record_from_outcome(ticket, outcome)
-            _upsert_record(records, record)
+                if outcome.model_attempts:
+                    total_real_attempts += len(outcome.model_attempts)
 
-            if not args.fake:
-                _write_results_file(
-                    results_path,
-                    model_name=model_name,
-                    run_date=run_date,
-                    git_commit=git_commit,
-                    records=records,
-                    label=label,
-                    tickets_file=tickets_file,
-                    tickets_sha256=tickets_sha256,
-                    prompt_fingerprint=prompt_fingerprint,
+                record = _record_from_outcome(ticket, outcome, retries_used=retries_used)
+                _upsert_record(records, record)
+
+                if not args.fake:
+                    _write_results_file(
+                        results_path,
+                        model_name=model_name,
+                        run_date=run_date,
+                        git_commit=git_commit,
+                        records=records,
+                        label=label,
+                        tickets_file=tickets_file,
+                        tickets_sha256=tickets_sha256,
+                        prompt_fingerprint=prompt_fingerprint,
+                    )
+
+                reason = record["not_scored_reason"]
+                can_retry_overload = (
+                    record["not_scored"]
+                    and reason == "overloaded"
+                    and patience > 0
+                    and overloaded_retries < patience
+                )
+                can_retry_rate_limit = (
+                    record["not_scored"]
+                    and reason == "rate_limited"
+                    and patience > 0
+                    and rate_limit_retries < MAX_RATE_LIMIT_RETRIES
                 )
 
-            if record["not_scored"] and _is_busy_or_rate_limited(record["not_scored_reason"]):
-                attempts_summary = _format_attempt_outcomes(outcome.model_attempts)
-                detail = (
-                    f"{record['not_scored_reason']}; {attempts_summary}"
-                    if attempts_summary
-                    else record["not_scored_reason"]
-                )
+                if can_retry_overload or can_retry_rate_limit:
+                    if max_attempts is not None and total_real_attempts >= max_attempts:
+                        stop_due_to_cap = True
+                        break
+                    if can_retry_overload:
+                        overloaded_retries += 1
+                        retries_used += 1
+                        wait_seconds = OVERLOAD_BASE_WAIT_SECONDS * (2 ** (overloaded_retries - 1))
+                        output_fn(
+                            f"Ticket {ticket.id} overloaded, waiting {wait_seconds}s, "
+                            f"retry {overloaded_retries} of {patience}"
+                        )
+                    else:
+                        rate_limit_retries += 1
+                        retries_used += 1
+                        wait_seconds = RATE_LIMIT_WAIT_SECONDS
+                        output_fn(
+                            f"Ticket {ticket.id} rate_limited, waiting {wait_seconds}s, "
+                            f"retry {rate_limit_retries} of {MAX_RATE_LIMIT_RETRIES}"
+                        )
+                    sleep(wait_seconds)
+                    continue
+
+                if record["not_scored"] and _is_busy_or_rate_limited(reason):
+                    attempts_summary = _format_attempt_outcomes(outcome.model_attempts)
+                    detail = f"{reason}; {attempts_summary}" if attempts_summary else str(reason)
+                    output_fn(
+                        f"Stopped at ticket #{ticket.id} ({detail}). "
+                        f"Progress saved to {results_path}. Run again with --resume later."
+                    )
+                    _print_report(
+                        records,
+                        compute_summary(records),
+                        output_fn,
+                        label=label,
+                        tickets_file=tickets_file,
+                        prompt_fingerprint=prompt_fingerprint,
+                    )
+                    output_fn(f"{attempt_label}: {total_real_attempts}")
+                    return 1
+                break
+
+            if stop_due_to_cap:
                 output_fn(
-                    f"Stopped at ticket #{ticket.id} ({detail}). "
+                    f"Stopped at ticket #{ticket.id} (max attempts {max_attempts} reached). "
                     f"Progress saved to {results_path}. Run again with --resume later."
                 )
                 _print_report(
@@ -747,6 +859,7 @@ def main(
                     tickets_file=tickets_file,
                     prompt_fingerprint=prompt_fingerprint,
                 )
+                output_fn(f"{attempt_label}: {total_real_attempts}")
                 return 1
 
     _print_report(
@@ -758,6 +871,7 @@ def main(
         tickets_file=tickets_file,
         prompt_fingerprint=prompt_fingerprint,
     )
+    output_fn(f"{attempt_label}: {total_real_attempts}")
     if args.fake:
         output_fn(FAKE_MODE_BANNER)
     else:

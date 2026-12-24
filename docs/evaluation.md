@@ -49,3 +49,14 @@ This project includes a small labelled evaluation set in `eval/tickets.json`
   (10 tickets). Both sets were used while deciding to make this change, so any
   v2 held-out score must be reported as **"after tuning"** rather than an
   independent unseen test.
+
+## Patience mode
+
+`scripts/evaluate.py` supports optional `--patience N` (default `0`) and
+`--max-attempts M` (default unlimited when `--patience` is `0`; `2 ×` tickets
+needing a model request when `--patience > 0`). Patience mode only repeats the
+exact same request with the same model and prompt after temporary server errors
+(`overloaded`: waits `60s`, `120s`, `240s`, … up to `N` retries; `rate_limited`:
+waits `65s` and retries once only). It never retries `invalid_output`,
+`unavailable`, or configuration errors, and never changes the prompt, model, or
+scoring.
