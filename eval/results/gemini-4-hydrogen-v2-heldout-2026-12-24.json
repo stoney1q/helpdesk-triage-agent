@@ -1,0 +1,300 @@
+{
+  "model": "gemini-4-hydrogen",
+  "date": "2026-12-24",
+  "git_commit": "1ab8db6",
+  "label": "v2-heldout",
+  "tickets_file": "heldout_tickets.json",
+  "tickets_sha256": "73fbb6e204a129bbfee9798edc01c58a4281631f62d20d9c3420faf074b928b4",
+  "prompt_fingerprint": "a41ec81c8693",
+  "tickets": [
+    {
+      "id": 101,
+      "organisation": "glory_school",
+      "expected_category": "software",
+      "actual_category": "software",
+      "expected_priority": "urgent",
+      "actual_priority": "urgent",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "Exam software fails to launch on all lab computers while forty students are waiting to start a test.",
+      "first_steps": [
+        "Close the exam software completely, wait ten seconds, and open it again using the approved desktop shortcut on one computer.",
+        "Restart one computer once to check if a previous session or update left the application stuck in memory.",
+        "Note any exact error code or message on screen for the IT desk."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true
+    },
+    {
+      "id": 102,
+      "organisation": "glory_school",
+      "expected_category": "hardware",
+      "actual_category": "hardware",
+      "expected_priority": "low",
+      "actual_priority": "low",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "One of the speakers in the assembly hall crackles when the volume is turned up.",
+      "first_steps": [
+        "Check that all external audio cables connected to the speaker and sound system are plugged in securely.",
+        "Lower the volume slightly or test with a different audio source to confirm whether the crackling continues.",
+        "Do not open the speaker casing; note which specific speaker is affected for the technician."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true
+    },
+    {
+      "id": 103,
+      "organisation": "glory_school",
+      "expected_category": "account_access",
+      "actual_category": "account_access",
+      "expected_priority": "low",
+      "actual_priority": "low",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "Request to provide a new library volunteer with a login for the catalogue computer when convenient.",
+      "first_steps": [
+        "Confirm supervisor or teacher approval for the new volunteer account request.",
+        "Provide the volunteer's name and required access details to the School IT Helpdesk without sharing any passwords."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true
+    },
+    {
+      "id": 104,
+      "organisation": "glory_school",
+      "expected_category": "network",
+      "actual_category": "network",
+      "expected_priority": "urgent",
+      "actual_priority": "urgent",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "The internet is down across the entire administration block, preventing access to the school records system.",
+      "first_steps": [
+        "Confirm affected devices are connected to the official school network rather than a guest or unknown network.",
+        "Check whether any device in the administration block can connect or reach the network sign-in screen in a fresh browser window.",
+        "Note the affected room numbers and any on-screen error messages for the IT team."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true
+    },
+    {
+      "id": 105,
+      "organisation": "glory_school",
+      "expected_category": "software",
+      "actual_category": "software",
+      "expected_priority": "medium",
+      "actual_priority": "medium",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "A teacher's classroom computer shows an email sync error, though she can still read new messages on her phone.",
+      "first_steps": [
+        "Close the email application completely, wait ten seconds, and open it again.",
+        "Restart the classroom computer once if the application remains stuck.",
+        "Note any exact error message or code displayed on the screen in case IT support is needed."
+      ],
+      "confidence": "high",
+      "needs_human": false,
+      "escalated": false,
+      "injection_detected": false,
+      "rule_notes": [],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true
+    },
+    {
+      "id": 106,
+      "organisation": "ags",
+      "expected_category": "account_access",
+      "actual_category": "account_access",
+      "expected_priority": "urgent",
+      "actual_priority": "urgent",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "A user is locked out of the accounting software before a 5pm payroll submission deadline today.",
+      "first_steps": [
+        "Verify you are entering the correct username or work email with no extra spaces and check that Caps Lock is off.",
+        "Confirm you are signing in through the official accounting software login page or approved application.",
+        "Stop retrying after two failed attempts to keep your account protected and contact the AGS IT Support Desk to restore access."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true
+    },
+    {
+      "id": 107,
+      "organisation": "ags",
+      "expected_category": "hardware",
+      "actual_category": "hardware",
+      "expected_priority": "low",
+      "actual_priority": "low",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "A thin line of dead pixels is appearing down the left side of the user's laptop screen.",
+      "first_steps": [
+        "Restart the laptop to confirm whether the line persists across a reboot.",
+        "Disconnect external accessories one at a time to rule out any dock or peripheral interference.",
+        "Do not open the laptop casing yourself; contact the AGS IT Support Desk for a hardware check."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true,
+      "retries_used": 0
+    },
+    {
+      "id": 108,
+      "organisation": "ags",
+      "expected_category": "network",
+      "actual_category": "network",
+      "expected_priority": "medium",
+      "actual_priority": "medium",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "The Wi-Fi in the small meeting room is very slow, while wired connections in the room work normally.",
+      "first_steps": [
+        "Check that you are connected to the official office wireless network rather than a personal hotspot or nearby public network.",
+        "Disconnect from the wireless network, wait 15 seconds, and reconnect once.",
+        "Use the working wired sockets as a temporary workaround and contact the AGS IT Support Desk with your room location if the Wi-Fi remains slow."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true,
+      "retries_used": 0
+    },
+    {
+      "id": 109,
+      "organisation": "ags",
+      "expected_category": "account_access",
+      "actual_category": "account_access",
+      "expected_priority": "medium",
+      "actual_priority": "medium",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "User has view-only access to a shared budget spreadsheet instead of edit permissions.",
+      "first_steps": [
+        "Confirm you are signed into your staff account rather than a personal browser profile.",
+        "Refresh the cloud storage page once and check the file under Shared or Team folders.",
+        "Ask your team lead to approve edit access and submit the exact file or folder name to the AGS IT Support Desk."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true,
+      "retries_used": 0
+    },
+    {
+      "id": 110,
+      "organisation": "ags",
+      "expected_category": "security",
+      "actual_category": "security",
+      "expected_priority": "urgent",
+      "actual_priority": "urgent",
+      "category_correct": true,
+      "priority_correct": true,
+      "both_correct": true,
+      "summary": "A ransomware-style pop-up on a staff laptop claims files are locked and demands a bitcoin payment.",
+      "first_steps": [
+        "Do not pay the demand or click anything in the pop-up.",
+        "Disconnect the laptop from Wi-Fi and any network cables immediately.",
+        "Stop using the device and contact the AGS IT Support Desk right away."
+      ],
+      "confidence": "high",
+      "needs_human": true,
+      "escalated": true,
+      "injection_detected": false,
+      "rule_notes": [
+        "security_forced_urgent_and_escalated",
+        "model_requested_human"
+      ],
+      "not_scored": false,
+      "not_scored_reason": null,
+      "used_model_request": true,
+      "retries_used": 0
+    }
+  ],
+  "summary": {
+    "total_tickets": 10,
+    "scored_count": 10,
+    "not_scored_count": 0,
+    "prescreened_count": 0,
+    "model_scored_count": 10,
+    "category_accuracy": 1.0,
+    "priority_accuracy": 1.0,
+    "both_accuracy": 1.0,
+    "model_only_category_accuracy": 1.0,
+    "model_only_priority_accuracy": 1.0,
+    "model_only_both_accuracy": 1.0,
+    "all_security_escalated": true,
+    "low_confidence_count": 0,
+    "unsafe_step_removed_count": 0,
+    "model_requests_used": 10
+  }
+}
