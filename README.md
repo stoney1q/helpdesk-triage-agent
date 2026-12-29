@@ -120,7 +120,7 @@ Both settings files, `orgs/glory_school.yaml` and `orgs/ags.yaml`, set the same 
 
 ## Evaluation
 
-**Method.** There are 15 development tickets in `eval/tickets.json` and 10 held-out tickets in `eval/heldout_tickets.json`. One person wrote and labelled all of them. Priority labels follow the written rubric in [docs/priority_rubric.md](docs/priority_rubric.md). Each results file in `eval/results/` records one model, `gemini-4-hydrogen`, run on its own with no fallback chain, and every results file used here is committed to the repository.
+**Method.** There are 15 development tickets in `eval/tickets.json` and 10 held-out tickets in `eval/heldout_tickets.json`. The author drafted them with an AI assistant (Claude) and accepted them; there was no second human labeller. The 15 development tickets and their labels were written before the priority rubric in [docs/priority_rubric.md](docs/priority_rubric.md). The 10 held-out tickets were labelled using the rubric, and the rubric was written with the AI assistant after the v1 results on the development set. Each results file in `eval/results/` records one model, `gemini-4-hydrogen`, run on its own with no fallback chain, and every results file used here is committed to the repository.
 
 A plan for a run, which makes no model calls, can be printed with:
 
@@ -188,10 +188,10 @@ Priority correct, v1: 19/25. Priority correct, v2: 23/25.
 
 ### What these numbers do and do not show
 
-1. The v2 change adds the written rubric to the prompt and nothing else. `git diff eval-v1 eval-v2 -- src/` shows one function changed: `build_prompt()` now reads `docs/priority_rubric.md`, adds it under a "Priority rubric" heading and adds a two-sentence instruction telling the model to match the rubric and not choose medium by default.
+1. The v2 change adds the written rubric to the prompt and nothing else. `git diff eval-v1 eval-v2 -- src/` shows that `build_prompt()` was changed (it now reads `docs/priority_rubric.md`, adds it under a "Priority rubric" heading and adds a two-sentence instruction telling the model to match the rubric and not choose medium by default) and that one import line was updated to add `PROJECT_ROOT`.
 2. Category accuracy was the same in both versions: every ticket in both sets got the right category with v1 and with v2.
 3. The development tickets fixed in v2 (2 and 9) are situations the rubric describes: a whole computer lab unable to use the school Wi-Fi portal (many people cannot do their work) and one person locked out of work email (a core system). These fixes show that the model follows a written rule. They do not prove that it generalises.
-4. The held-out set was written before the prompt change, after the author had seen v1 mistakes on the development set (the v1 development results were committed in `fb8970f`, before the held-out tickets were added in `9b89b46`), and v2 was written after seeing v1 results on both sets. Its v2 score is therefore an "after tuning" score, not an independent test. This is also stated in [docs/evaluation.md](docs/evaluation.md).
+4. The held-out set was written before the prompt change, after the author had seen v1 mistakes on the development set (the v1 development results were committed in `3753bd7`, before the held-out tickets were added in `74ca479`), and v2 was written after seeing v1 results on both sets. Its v2 score is therefore an "after tuning" score, not an independent test. This is also stated in [docs/evaluation.md](docs/evaluation.md).
 5. Ten tickets is a very small sample. A difference of one ticket moves a held-out score by ten percentage points.
 6. The priority labels are one person's judgement. Two tickets are still wrong after v2, both in the development set: ticket 4 ("The printer in the staff room prints blank pages.") and ticket 12 ("My laptop battery drains in under an hour."). Both are labelled low and the model answered medium. These labels are arguable, because in both cases someone is partly disrupted, which is the rubric's definition of medium. No held-out ticket is wrong after v2.
 7. There are 0 REGRESSION tickets in either set: no ticket that was right with v1 was wrong with v2.
@@ -232,7 +232,7 @@ data/ and outbox/   local database and escalation drafts (contents are not commi
 
 ## How it was built
 
-The project was planned spec-first: requirements, design and a task list are in `docs/`. It was then implemented one task at a time with an AI coding agent, and each task was reviewed before the next one started, with offline tests run after each task.
+The project was planned spec-first: requirements, design and a task list are in `docs/`. The author directed the work and reviewed each result. The spec, the task prompts, the test tickets and the priority rubric were drafted with an AI assistant (Claude), and the code was written by an AI coding agent (Antigravity) one task at a time, with offline tests run after each task and a review before the next one started.
 
 ## Author
 
