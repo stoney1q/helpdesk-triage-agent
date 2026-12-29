@@ -130,6 +130,8 @@ A plan for a run, which makes no model calls, can be printed with:
 
 **What the tags mean.** Tag `eval-v1` marks the last commit before the prompt change. Tag `eval-v2` marks the commit that added the rubric to the prompt. The results files and the `--patience` option were committed later on main, so the tags mark prompt versions and not result commits. File names carry the date a run started, so a run that finished later keeps its start date. The v1 development results file was created before the prompt fingerprint field existed, so its prompt version is established by the git history and not by a stored fingerprint.
 
+Each results file records the git commit id of the code that produced it. The repository history was rewritten once afterwards to change the commit author email addresses, so those stored ids no longer match the current history. The tags eval-v1 and eval-v2 mark the prompt versions.
+
 **Results.** The tables below are the output of `.\.venv\Scripts\python.exe scripts\results_table.py`, which reads the four results files and prints them.
 
 ### Summary
@@ -236,9 +238,9 @@ The project was planned spec-first: requirements, design and a task list are in 
 
 Michael Tetteh Adjei
 
-- LinkedIn: https://www.linkedin.com/in/michaeltetteh-adjei
+- LinkedIn: https://www.linkedin.com/in/michael-tetteh-adjei
 - GitHub: https://github.com/stoney1q
 
 ## License
 
-No license has been chosen yet, so all rights are reserved by default.
+MIT License. See [LICENSE](LICENSE).
